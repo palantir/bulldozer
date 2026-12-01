@@ -136,6 +136,13 @@ func TestCalculateCommitMessage(t *testing.T) {
 			Strategy:    PullRequestBody,
 			Output:      "This is the PR body!",
 		},
+		"pullRequestBodyEmpty": {
+			PullContext: &pulltest.MockPullContext{
+				BodyValue: "",
+			},
+			Strategy: PullRequestBody,
+			Output:   " ",
+		},
 		"pullRequestBodyDelimiter": {
 			PullContext: &pulltest.MockPullContext{
 				BodyValue: "Prefix text...\n~~\nThe delimited body\n~~\nSuffix text...",
