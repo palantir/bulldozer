@@ -20,6 +20,7 @@ products:
           type: bin
     docker:
       docker-builders:
+        output-dir: build
         bulldozer:
           type: default
           context-dir: build/docker
