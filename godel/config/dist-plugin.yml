@@ -19,6 +19,7 @@ products:
         bin:
           type: bin
     docker:
+      output-dir: build
       docker-builders:
         bulldozer:
           type: default
