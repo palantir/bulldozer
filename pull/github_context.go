@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/pkg/errors"
@@ -37,6 +38,7 @@ type GithubContext struct {
 	comments         []string
 	commits          []*Commit
 	branchProtection *github.Protection
+	ruleStatuses     []string
 	successStatuses  []string
 }
 
@@ -166,16 +168,20 @@ func (ghc *GithubContext) Commits(ctx context.Context) ([]*Commit, error) {
 	return ghc.commits, nil
 }
 
+// RequiredStatuses returns the required status checks from both branch
+// protection and repository rulesets.
 func (ghc *GithubContext) RequiredStatuses(ctx context.Context) ([]string, error) {
 	if ghc.branchProtection == nil {
 		if err := ghc.loadBranchProtection(ctx); err != nil {
 			return nil, err
 		}
 	}
-	if checks := ghc.branchProtection.GetRequiredStatusChecks(); checks != nil {
-		return checks.GetContexts(), nil
+	if ghc.ruleStatuses == nil {
+		if err := ghc.loadRuleStatuses(ctx); err != nil {
+			return nil, err
+		}
 	}
-	return nil, nil
+	return slices.Concat(ghc.branchProtection.GetRequiredStatusChecks().GetContexts(), ghc.ruleStatuses), nil
 }
 
 func (ghc *GithubContext) PushRestrictions(ctx context.Context) (bool, error) {
@@ -200,6 +206,34 @@ func (ghc *GithubContext) loadBranchProtection(ctx context.Context) error {
 		return errors.Wrapf(err, "cannot get branch protection for %s", ghc.Locator())
 	}
 	ghc.branchProtection = protection
+	return nil
+}
+
+func (ghc *GithubContext) loadRuleStatuses(ctx context.Context) error {
+	statuses := []string{}
+	opts := &github.ListOptions{PerPage: 100}
+	for {
+		rules, res, err := ghc.client.Repositories.ListRulesForBranch(ctx, ghc.owner, ghc.repo, ghc.pr.GetBase().GetRef(), opts)
+		if err != nil {
+			if isNotFound(err) {
+				break
+			}
+			return errors.Wrapf(err, "cannot get branch rules for %s", ghc.Locator())
+		}
+
+		for _, rule := range rules.RequiredStatusChecks {
+			for _, check := range rule.Parameters.RequiredStatusChecks {
+				statuses = append(statuses, check.Context)
+			}
+		}
+
+		if res.NextPage == 0 {
+			break
+		}
+		opts.Page = res.NextPage
+	}
+
+	ghc.ruleStatuses = statuses
 	return nil
 }
 

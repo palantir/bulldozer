@@ -47,9 +47,10 @@ Bulldozer might be useful if you:
 ## Behavior
 
 `bulldozer` will only merge pull requests that GitHub allows non-admin
-collaborators to merge. This means that all branch protection settings,
-including required status checks and required reviews, are respected. It also
-means that you _must_ enable branch protection to prevent `bulldozer` from
+collaborators to merge. This means that all branch protection settings and
+repository rulesets, including required status checks and required reviews, are
+respected. Required status checks from both are used. It also means that you
+_must_ enable branch protection or rulesets to prevent `bulldozer` from
 immediately merging every pull request.
 
 Only pull requests matching the trigger conditions (or _not_ matching
