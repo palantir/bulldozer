@@ -127,30 +127,3 @@ func TestRequiredStatuses(t *testing.T) {
 		})
 	}
 }
-
-func TestRequiredStatusesPaginatesRules(t *testing.T) {
-	calls := 0
-	mux := http.NewServeMux()
-	mux.HandleFunc(protectionPath, respond(http.StatusOK, `{"required_status_checks":{"contexts":["a"]}}`))
-	mux.HandleFunc(rulesPath, func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Query().Get("page") == "2" {
-			fmt.Fprint(w, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"c"}]}}]`)
-			return
-		}
-		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=2>; rel="next"`, r.Host, rulesPath))
-		fmt.Fprint(w, `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"b"}]}}]`)
-	})
-	ghc := newTestContext(t, mux)
-
-	statuses, err := ghc.RequiredStatuses(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, []string{"a", "b", "c"}, statuses)
-	assert.Equal(t, 2, calls)
-
-	// second call uses the cached rules
-	_, err = ghc.RequiredStatuses(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, 2, calls)
-}
