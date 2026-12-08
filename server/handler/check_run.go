@@ -57,12 +57,19 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 		return nil
 	}
 
+	// For a check suite from a fork, GitHub sets head_branch to null and leaves pull_requests
+	// empty. For other check suites, pull_requests has the open pull requests that match.
+	prs := event.GetCheckRun().PullRequests
+	if len(prs) == 0 && event.GetCheckRun().GetCheckSuite().GetHeadBranch() != "" {
+		logger.Debug().Msg("Doing nothing since check_run affects no open pull requests")
+		return nil
+	}
+
 	client, err := h.ClientCreator.NewInstallationClient(installationID)
 	if err != nil {
 		return errors.Wrap(err, "failed to instantiate github client")
 	}
 
-	prs := event.GetCheckRun().PullRequests
 	if len(prs) == 0 {
 		logger.Debug().Msg("No pull requests associated with the check run, searching by SHA")
 		// check runs on fork PRs do not have the PRs attached to the event so we need to filter all PRs by SHA

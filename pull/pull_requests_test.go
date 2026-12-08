@@ -39,6 +39,22 @@ func (m *MockGitHubClient) List(ctx context.Context, owner, repo string, opts *g
 	return args.Get(0).([]*github.PullRequest), args.Get(1).(*github.Response), args.Error(2)
 }
 
+type MockGitHubBranchClient struct {
+	mock.Mock
+}
+
+func (m *MockGitHubBranchClient) ListBranchesHeadCommit(ctx context.Context, owner, repo, sha string) ([]*github.BranchCommit, *github.Response, error) {
+	args := m.Called(ctx, owner, repo, sha)
+	return args.Get(0).([]*github.BranchCommit), args.Get(1).(*github.Response), args.Error(2)
+}
+
+func newPullRequest(state, headSHA string) *github.PullRequest {
+	return &github.PullRequest{
+		State: new(state),
+		Head:  &github.PullRequestBranch{SHA: new(headSHA)},
+	}
+}
+
 func TestGetOpenPullRequestsForSHA(t *testing.T) {
 	mockClient := new(MockGitHubClient)
 	ctx := context.Background()
@@ -53,10 +69,25 @@ func TestGetOpenPullRequestsForSHA(t *testing.T) {
 
 	mockClient.On("ListPullRequestsWithCommit", ctx, owner, repo, sha, mock.Anything).Return([]*github.PullRequest{pr}, &github.Response{NextPage: 0}, nil)
 
-	prs, err := getOpenPullRequestsForSHA(ctx, mockClient, owner, repo, sha)
+	prs, associated, err := getOpenPullRequestsForSHA(ctx, mockClient, owner, repo, sha)
 	assert.NoError(t, err)
+	assert.True(t, associated)
 	assert.Len(t, prs, 1)
 	assert.Equal(t, sha, prs[0].GetHead().GetSHA())
+
+	mockClient.AssertExpectations(t)
+}
+
+func TestGetOpenPullRequestsForSHA_OnlyClosedPullRequests(t *testing.T) {
+	mockClient := new(MockGitHubClient)
+	ctx := context.Background()
+
+	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{newPullRequest("closed", "sha")}, &github.Response{NextPage: 0}, nil)
+
+	prs, associated, err := getOpenPullRequestsForSHA(ctx, mockClient, "owner", "repo", "sha")
+	assert.NoError(t, err)
+	assert.True(t, associated)
+	assert.Empty(t, prs)
 
 	mockClient.AssertExpectations(t)
 }
@@ -83,91 +114,122 @@ func TestListOpenPullRequestsForSHA(t *testing.T) {
 	mockClient.AssertExpectations(t)
 }
 
-func TestGetAllPossibleOpenPullRequestsForSHA_FirstMethodReturnsResults(t *testing.T) {
+func TestGetOpenPullRequestsForStatus_CommitAssociation(t *testing.T) {
 	mockClient := new(MockGitHubClient)
+	branchClient := new(MockGitHubBranchClient)
 	ctx := context.Background()
-	owner := "owner"
-	repo := "repo"
-	sha := "sha"
+	branches := []*github.Branch{{Name: new("feature")}}
 
-	pr := &github.PullRequest{
-		State: new("open"),
-		Head:  &github.PullRequestBranch{SHA: new(sha)},
-	}
+	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{newPullRequest("open", "sha")}, &github.Response{NextPage: 0}, nil).Once()
 
-	// Mock the first method to return a valid pull request.
-	mockClient.On("ListPullRequestsWithCommit", ctx, owner, repo, sha, mock.Anything).Return([]*github.PullRequest{pr}, &github.Response{NextPage: 0}, nil).Once()
-	// Mock the second method to not be called.
-	mockClient.On("List", ctx, owner, repo, mock.Anything).Return(nil, nil, nil).Maybe()
-
-	prs, err := GetAllPossibleOpenPullRequestsForSHA(ctx, mockClient, owner, repo, sha)
+	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", branches)
 	assert.NoError(t, err)
 	assert.Len(t, prs, 1)
-	assert.Equal(t, sha, prs[0].GetHead().GetSHA())
 
 	mockClient.AssertExpectations(t)
+	mockClient.AssertNotCalled(t, "List", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	branchClient.AssertNotCalled(t, "ListBranchesHeadCommit", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
-func TestGetAllPossibleOpenPullRequestsForSHA_SecondMethodReturnsResults(t *testing.T) {
+func TestGetOpenPullRequestsForStatus_HeadBranch(t *testing.T) {
 	mockClient := new(MockGitHubClient)
+	branchClient := new(MockGitHubBranchClient)
 	ctx := context.Background()
-	owner := "owner"
-	repo := "repo"
-	sha := "sha"
+	branches := []*github.Branch{{Name: new("develop")}, {Name: new("feature")}}
 
-	pr := &github.PullRequest{
-		State: new("open"),
-		Head:  &github.PullRequestBranch{SHA: new(sha)},
-	}
+	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{newPullRequest("closed", "other")}, &github.Response{NextPage: 0}, nil).Once()
+	branchClient.On("ListBranchesHeadCommit", ctx, "owner", "repo", "sha").Return([]*github.BranchCommit{{Name: new("develop")}}, &github.Response{}, nil).Once()
+	mockClient.On("List", ctx, "owner", "repo", mock.MatchedBy(func(opts *github.PullRequestListOptions) bool {
+		return opts.State == "open" && opts.Head == "owner:develop"
+	})).Return([]*github.PullRequest{newPullRequest("open", "sha")}, &github.Response{NextPage: 0}, nil).Once()
 
-	// Mock the first method to return no results.
-	mockClient.On("ListPullRequestsWithCommit", ctx, owner, repo, sha, mock.Anything).Return([]*github.PullRequest{}, &github.Response{NextPage: 0}, nil).Once()
-	// Mock the second method to return a valid pull request.
-	mockClient.On("List", ctx, owner, repo, mock.Anything).Return([]*github.PullRequest{pr}, &github.Response{NextPage: 0}, nil).Once()
-
-	prs, err := GetAllPossibleOpenPullRequestsForSHA(ctx, mockClient, owner, repo, sha)
+	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", branches)
 	assert.NoError(t, err)
 	assert.Len(t, prs, 1)
-	assert.Equal(t, sha, prs[0].GetHead().GetSHA())
 
 	mockClient.AssertExpectations(t)
+	branchClient.AssertExpectations(t)
 }
 
-func TestGetAllPossibleOpenPullRequestsForSHA_NoResults(t *testing.T) {
+func TestGetOpenPullRequestsForStatus_NoHeadBranch(t *testing.T) {
 	mockClient := new(MockGitHubClient)
+	branchClient := new(MockGitHubBranchClient)
 	ctx := context.Background()
-	owner := "owner"
-	repo := "repo"
-	sha := "sha"
+	branches := []*github.Branch{{Name: new("feature")}}
 
-	// Mock both methods to return no results.
-	mockClient.On("ListPullRequestsWithCommit", ctx, owner, repo, sha, mock.Anything).Return([]*github.PullRequest{}, &github.Response{NextPage: 0}, nil).Once()
-	mockClient.On("List", ctx, owner, repo, mock.Anything).Return([]*github.PullRequest{}, &github.Response{NextPage: 0}, nil).Once()
+	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{newPullRequest("open", "newer")}, &github.Response{NextPage: 0}, nil).Once()
+	branchClient.On("ListBranchesHeadCommit", ctx, "owner", "repo", "sha").Return([]*github.BranchCommit{}, &github.Response{}, nil).Once()
 
-	prs, err := GetAllPossibleOpenPullRequestsForSHA(ctx, mockClient, owner, repo, sha)
+	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", branches)
 	assert.NoError(t, err)
-	assert.Len(t, prs, 0)
+	assert.Empty(t, prs)
 
 	mockClient.AssertExpectations(t)
+	branchClient.AssertExpectations(t)
+	mockClient.AssertNotCalled(t, "List", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
-func TestGetAllPossibleOpenPullRequestsForSHA_Errors(t *testing.T) {
+func TestGetOpenPullRequestsForStatus_Fork(t *testing.T) {
 	mockClient := new(MockGitHubClient)
+	branchClient := new(MockGitHubBranchClient)
 	ctx := context.Background()
-	owner := "owner"
-	repo := "repo"
-	sha := "sha"
 
-	// Mock the first method to return an error.
-	mockClient.On("ListPullRequestsWithCommit", ctx, owner, repo, sha, mock.Anything).Return([]*github.PullRequest{}, &github.Response{}, assert.AnError).Once()
-	// Mock the second method to not be called.
-	mockClient.On("List", ctx, owner, repo, mock.Anything).Return(nil, nil, nil).Maybe()
+	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{}, &github.Response{NextPage: 0}, nil).Once()
+	mockClient.On("List", ctx, "owner", "repo", mock.MatchedBy(func(opts *github.PullRequestListOptions) bool {
+		return opts.State == "open" && opts.Head == ""
+	})).Return([]*github.PullRequest{newPullRequest("open", "other"), newPullRequest("open", "sha")}, &github.Response{NextPage: 0}, nil).Once()
 
-	prs, err := GetAllPossibleOpenPullRequestsForSHA(ctx, mockClient, owner, repo, sha)
-	assert.Error(t, err)
-	assert.Nil(t, prs)
+	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", nil)
+	assert.NoError(t, err)
+	assert.Len(t, prs, 1)
+	assert.Equal(t, "sha", prs[0].GetHead().GetSHA())
 
 	mockClient.AssertExpectations(t)
+	branchClient.AssertNotCalled(t, "ListBranchesHeadCommit", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestGetOpenPullRequestsForStatus_DeletedBranch(t *testing.T) {
+	mockClient := new(MockGitHubClient)
+	branchClient := new(MockGitHubBranchClient)
+	ctx := context.Background()
+
+	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{newPullRequest("closed", "sha")}, &github.Response{NextPage: 0}, nil).Once()
+
+	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", nil)
+	assert.NoError(t, err)
+	assert.Empty(t, prs)
+
+	mockClient.AssertExpectations(t)
+	mockClient.AssertNotCalled(t, "List", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	branchClient.AssertNotCalled(t, "ListBranchesHeadCommit", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestGetOpenPullRequestsForStatus_Errors(t *testing.T) {
+	ctx := context.Background()
+	branches := []*github.Branch{{Name: new("feature")}}
+
+	t.Run("commit association", func(t *testing.T) {
+		mockClient := new(MockGitHubClient)
+		mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{}, &github.Response{}, assert.AnError).Once()
+
+		prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, new(MockGitHubBranchClient), "owner", "repo", "sha", branches)
+		assert.Error(t, err)
+		assert.Nil(t, prs)
+		mockClient.AssertExpectations(t)
+	})
+
+	t.Run("head branches", func(t *testing.T) {
+		mockClient := new(MockGitHubClient)
+		branchClient := new(MockGitHubBranchClient)
+		mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{}, &github.Response{NextPage: 0}, nil).Once()
+		branchClient.On("ListBranchesHeadCommit", ctx, "owner", "repo", "sha").Return([]*github.BranchCommit{}, &github.Response{}, assert.AnError).Once()
+
+		prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", branches)
+		assert.Error(t, err)
+		assert.Nil(t, prs)
+		mockClient.AssertExpectations(t)
+		branchClient.AssertExpectations(t)
+	})
 }
 
 func TestListOpenPullRequestsForRef(t *testing.T) {
