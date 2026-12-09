@@ -62,16 +62,24 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 		return errors.Wrap(err, "failed to instantiate github client")
 	}
 
+	// An app usually gets one check suite for each commit, even if the commit is on more than one branch.
+	// pull_requests has only the open pull requests from head_branch, so examine the other branches with
+	// the same head. For a check suite from a fork, head_branch is null and pull_requests is empty.
 	prs := event.GetCheckRun().PullRequests
 	if len(prs) == 0 {
-		logger.Debug().Msg("No pull requests associated with the check run, searching by SHA")
-		// check runs on fork PRs do not have the PRs attached to the event so we need to filter all PRs by SHA
-		prs, err = pull.ListAllOpenPullRequestsFilteredBySHA(ctx, client.PullRequests, owner, repoName, event.GetCheckRun().GetHeadSHA())
+		sha := event.GetCheckRun().GetHeadSHA()
+		if headBranch := event.GetCheckRun().GetCheckSuite().GetHeadBranch(); headBranch != "" {
+			logger.Debug().Msg("No pull requests associated with the check run, searching pull requests from other branches with the SHA as head")
+			prs, err = pull.GetOpenPullRequestsForHeadBranches(ctx, client.PullRequests, client.Repositories, owner, repoName, sha, headBranch)
+		} else {
+			logger.Debug().Msg("No pull requests associated with the check run, searching all pull requests by SHA")
+			prs, err = pull.ListAllOpenPullRequestsFilteredBySHA(ctx, client.PullRequests, owner, repoName, sha)
+		}
 		if err != nil {
-			return errors.Wrap(err, "failed to determine open pull requests matching the status context change")
+			return errors.Wrap(err, "failed to determine open pull requests matching the check run")
 		}
 		if len(prs) == 0 {
-			logger.Debug().Msg("No open pull requests found for the given SHA")
+			logger.Debug().Msg("Doing nothing since check_run affects no open pull requests")
 			return nil
 		}
 	}
