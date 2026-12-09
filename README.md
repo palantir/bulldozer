@@ -509,6 +509,14 @@ options:
   disable_update_feature: true
 ```
 
+### Sharing open pull request discovery reads
+
+Set the server option `options.share_open_pr_pages: true` (or `BULLDOZER_OPTIONS_SHARE_OPEN_PR_PAGES=true`)
+to share overlapping reads of the same unfiltered open-PR list page. This is disabled by default.
+Only status and check-run fallback scans on the same server, using the same installation client, can share a read.
+Each handler still filters by its own commit SHA. Results are not cached after the read completes.
+A handler that joins an in-flight read can see the list as it was before that handler started; leave the option
+off when each event needs a fresh list. Branch lookups, PR evaluation and writes are unchanged.
 
 ## Development
 

@@ -16,7 +16,10 @@ package pull
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/pkg/errors"
@@ -68,30 +71,52 @@ func getOpenPullRequestsForSHA(ctx context.Context, client GitHubPullRequestClie
 // ListAllOpenPullRequestsFilteredBySHA returns all open pull requests where the HEAD of the source branch
 // matches the given SHA by fetching all open PRs and filtering.
 func ListAllOpenPullRequestsFilteredBySHA(ctx context.Context, client GitHubPullRequestClient, owner, repo, sha string) ([]*github.PullRequest, error) {
+	return (Discovery{pulls: client}).ForSHA(ctx, owner, repo, sha)
+}
+
+type Discovery struct {
+	pulls    GitHubPullRequestClient
+	branches GitHubBranchClient
+	readPage func(context.Context, string, string, github.PullRequestListOptions) (openPRPage, error)
+}
+
+func (discovery Discovery) ForSHA(ctx context.Context, owner, repo, sha string) ([]*github.PullRequest, error) {
 	logger := zerolog.Ctx(ctx)
 	var results []*github.PullRequest
-	opts := &github.PullRequestListOptions{
+	opts := github.PullRequestListOptions{
 		State:   "open",
 		PerPage: 100,
 	}
 
 	for {
-		prs, resp, err := client.List(ctx, owner, repo, opts)
+		var page openPRPage
+		var err error
+		if discovery.readPage == nil {
+			page, err = listOpenPage(ctx, discovery.pulls, owner, repo, opts)
+		} else {
+			page, err = discovery.readPage(ctx, owner, repo, opts)
+		}
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to list pull requests for repository %s/%s", owner, repo)
 		}
 
-		for _, pr := range prs {
+		for _, pr := range page.pulls {
 			if pr.Head.GetSHA() == sha {
+				if page.shared {
+					pr, err = clonePullRequest(pr)
+					if err != nil {
+						return nil, err
+					}
+				}
 				logger.Debug().Msgf("found open pull request with sha %s", pr.Head.GetSHA())
 				results = append(results, pr)
 			}
 		}
 
-		if resp.NextPage == 0 {
+		if page.next == 0 {
 			break
 		}
-		opts.Page = resp.NextPage
+		opts.Page = page.next
 	}
 
 	return results, nil
@@ -103,9 +128,13 @@ func ListAllOpenPullRequestsFilteredBySHA(ctx context.Context, client GitHubPull
 // so this function gets it only when the SHA is on no branch and has no pull requests. This is the
 // case for the head of a pull request from a fork.
 func GetOpenPullRequestsForStatus(ctx context.Context, prClient GitHubPullRequestClient, branchClient GitHubBranchClient, owner, repo, sha string, branches []*github.Branch) ([]*github.PullRequest, error) {
+	return (Discovery{pulls: prClient, branches: branchClient}).ForStatus(ctx, owner, repo, sha, branches)
+}
+
+func (discovery Discovery) ForStatus(ctx context.Context, owner, repo, sha string, branches []*github.Branch) ([]*github.PullRequest, error) {
 	logger := zerolog.Ctx(ctx)
 
-	prs, associated, err := getOpenPullRequestsForSHA(ctx, prClient, owner, repo, sha)
+	prs, associated, err := getOpenPullRequestsForSHA(ctx, discovery.pulls, owner, repo, sha)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to get open pull requests matching the SHA")
 	}
@@ -115,7 +144,7 @@ func GetOpenPullRequestsForStatus(ctx context.Context, prClient GitHubPullReques
 
 	if len(branches) > 0 {
 		logger.Debug().Msg("no open pull requests found via commit association, searching pull requests from branches with the SHA as head")
-		prs, err = GetOpenPullRequestsForHeadBranches(ctx, prClient, branchClient, owner, repo, sha, "")
+		prs, err = GetOpenPullRequestsForHeadBranches(ctx, discovery.pulls, discovery.branches, owner, repo, sha, "")
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to get open pull requests from branches matching the SHA")
 		}
@@ -128,11 +157,130 @@ func GetOpenPullRequestsForStatus(ctx context.Context, prClient GitHubPullReques
 	}
 
 	logger.Debug().Msg("SHA is on no branch and has no pull requests, searching all pull requests by SHA")
-	prs, err = ListAllOpenPullRequestsFilteredBySHA(ctx, prClient, owner, repo, sha)
+	prs, err = discovery.ForSHA(ctx, owner, repo, sha)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to list open pull requests matching the SHA")
 	}
 	return prs, nil
+}
+
+type openPRPage struct {
+	pulls  []*github.PullRequest
+	next   int
+	shared bool
+}
+
+func listOpenPage(ctx context.Context, client GitHubPullRequestClient, owner, repo string, opts github.PullRequestListOptions) (openPRPage, error) {
+	prs, resp, err := client.List(ctx, owner, repo, &opts)
+	if err != nil {
+		return openPRPage{}, err
+	}
+	return openPRPage{pulls: prs, next: resp.NextPage}, nil
+}
+
+func clonePullRequest(pr *github.PullRequest) (*github.PullRequest, error) {
+	data, err := json.Marshal(pr)
+	if err != nil {
+		return nil, err
+	}
+	var result github.PullRequest
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+type openPageKey struct {
+	client *github.Client
+	owner  string
+	repo   string
+	opts   github.PullRequestListOptions
+}
+
+type openPageCall struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	page    openPRPage
+	err     error
+}
+
+type OpenPullRequestPages struct {
+	mu     sync.Mutex
+	active map[openPageKey]*openPageCall
+	closed bool
+}
+
+func (pages *OpenPullRequestPages) ForClient(client *github.Client) Discovery {
+	discovery := Discovery{pulls: client.PullRequests, branches: client.Repositories}
+	if pages != nil {
+		discovery.readPage = func(ctx context.Context, owner, repo string, opts github.PullRequestListOptions) (openPRPage, error) {
+			return pages.read(ctx, openPageKey{client, owner, repo, opts})
+		}
+	}
+	return discovery
+}
+
+func (pages *OpenPullRequestPages) read(ctx context.Context, key openPageKey) (openPRPage, error) {
+	if err := ctx.Err(); err != nil {
+		return openPRPage{}, err
+	}
+	pages.mu.Lock()
+	if pages.closed {
+		pages.mu.Unlock()
+		return openPRPage{}, context.Canceled
+	}
+	call := pages.active[key]
+	if call == nil {
+		if pages.active == nil {
+			pages.active = make(map[openPageKey]*openPageCall)
+		}
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		call = &openPageCall{done: make(chan struct{}), cancel: cancel}
+		pages.active[key] = call
+		go pages.fetch(readCtx, key, call)
+	}
+	call.waiters++
+	pages.mu.Unlock()
+
+	select {
+	case <-call.done:
+		if err := ctx.Err(); err != nil {
+			return openPRPage{}, err
+		}
+		return call.page, call.err
+	case <-ctx.Done():
+		pages.mu.Lock()
+		call.waiters--
+		if call.waiters == 0 && pages.active[key] == call {
+			delete(pages.active, key)
+			call.cancel()
+		}
+		pages.mu.Unlock()
+		return openPRPage{}, ctx.Err()
+	}
+}
+
+func (pages *OpenPullRequestPages) fetch(ctx context.Context, key openPageKey, call *openPageCall) {
+	defer call.cancel()
+	page, err := listOpenPage(ctx, key.client.PullRequests, key.owner, key.repo, key.opts)
+	pages.mu.Lock()
+	defer pages.mu.Unlock()
+	if pages.active[key] == call {
+		delete(pages.active, key)
+	}
+	page.shared = call.waiters > 1
+	call.page, call.err = page, err
+	close(call.done)
+}
+
+func (pages *OpenPullRequestPages) Close() {
+	pages.mu.Lock()
+	defer pages.mu.Unlock()
+	pages.closed = true
+	for _, call := range pages.active {
+		call.cancel()
+	}
 }
 
 // GetOpenPullRequestsForHeadBranches returns the open pull requests from the branches that have the given SHA as head.
