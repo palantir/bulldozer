@@ -115,7 +115,7 @@ func GetOpenPullRequestsForStatus(ctx context.Context, prClient GitHubPullReques
 
 	if len(branches) > 0 {
 		logger.Debug().Msg("no open pull requests found via commit association, searching pull requests from branches with the SHA as head")
-		prs, err = getOpenPullRequestsForHeadBranches(ctx, prClient, branchClient, owner, repo, sha)
+		prs, err = GetOpenPullRequestsForHeadBranches(ctx, prClient, branchClient, owner, repo, sha, "")
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to get open pull requests from branches matching the SHA")
 		}
@@ -135,8 +135,9 @@ func GetOpenPullRequestsForStatus(ctx context.Context, prClient GitHubPullReques
 	return prs, nil
 }
 
-// getOpenPullRequestsForHeadBranches returns the open pull requests from the branches that have the given SHA as head.
-func getOpenPullRequestsForHeadBranches(ctx context.Context, prClient GitHubPullRequestClient, branchClient GitHubBranchClient, owner, repo, sha string) ([]*github.PullRequest, error) {
+// GetOpenPullRequestsForHeadBranches returns the open pull requests from the branches that have the given SHA as head.
+// It does not examine the branch with the name skipBranch.
+func GetOpenPullRequestsForHeadBranches(ctx context.Context, prClient GitHubPullRequestClient, branchClient GitHubBranchClient, owner, repo, sha, skipBranch string) ([]*github.PullRequest, error) {
 	branches, _, err := branchClient.ListBranchesHeadCommit(ctx, owner, repo, sha)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to list branches with head %s in repository %s/%s", sha, owner, repo)
@@ -144,6 +145,9 @@ func getOpenPullRequestsForHeadBranches(ctx context.Context, prClient GitHubPull
 
 	var results []*github.PullRequest
 	for _, branch := range branches {
+		if branch.GetName() == skipBranch {
+			continue
+		}
 		opts := &github.PullRequestListOptions{
 			State:   "open",
 			Head:    owner + ":" + branch.GetName(),

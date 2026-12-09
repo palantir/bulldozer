@@ -232,6 +232,24 @@ func TestGetOpenPullRequestsForStatus_Errors(t *testing.T) {
 	})
 }
 
+func TestGetOpenPullRequestsForHeadBranches_SkipBranch(t *testing.T) {
+	mockClient := new(MockGitHubClient)
+	branchClient := new(MockGitHubBranchClient)
+	ctx := context.Background()
+
+	branchClient.On("ListBranchesHeadCommit", ctx, "owner", "repo", "sha").Return([]*github.BranchCommit{{Name: new("develop")}, {Name: new("feature")}}, &github.Response{}, nil).Once()
+	mockClient.On("List", ctx, "owner", "repo", mock.MatchedBy(func(opts *github.PullRequestListOptions) bool {
+		return opts.State == "open" && opts.Head == "owner:feature"
+	})).Return([]*github.PullRequest{newPullRequest("open", "sha")}, &github.Response{NextPage: 0}, nil).Once()
+
+	prs, err := GetOpenPullRequestsForHeadBranches(ctx, mockClient, branchClient, "owner", "repo", "sha", "develop")
+	assert.NoError(t, err)
+	assert.Len(t, prs, 1)
+
+	mockClient.AssertExpectations(t)
+	branchClient.AssertExpectations(t)
+}
+
 func TestListOpenPullRequestsForRef(t *testing.T) {
 	mockClient := new(MockGitHubClient)
 	ctx := context.Background()
