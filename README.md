@@ -511,12 +511,13 @@ options:
 
 ### Sharing open pull request discovery reads
 
-Set the server option `options.share_open_pr_pages: true` (or `BULLDOZER_OPTIONS_SHARE_OPEN_PR_PAGES=true`)
-to share overlapping reads of the same unfiltered open-PR list page. This is disabled by default.
-Only status and check-run fallback scans on the same server, using the same installation client, can share a read.
-Each handler still filters by its own commit SHA. Results are not cached after the read completes.
-A handler that joins an in-flight read can see the list as it was before that handler started; leave the option
-off when each event needs a fresh list. Branch lookups, PR evaluation and writes are unchanged.
+By default, status and check-run handlers share a GitHub request when their fallback scans need the same
+open-PR list page at the same time. This only happens on the same server with the same installation client.
+Each handler still filters by its own commit SHA. Results are not kept for later events.
+
+A handler that joins a request already in progress can see the list as it was just before that handler started.
+If each event needs its own read, set `options.share_open_pr_pages: false` in the server config or set
+`BULLDOZER_OPTIONS_SHARE_OPEN_PR_PAGES=false`. Branch lookups, PR evaluation and writes are unchanged.
 
 ## Development
 

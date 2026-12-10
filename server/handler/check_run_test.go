@@ -20,7 +20,35 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
+
+func TestOpenPRPageSharingOption(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		config  string
+		env     string
+		enabled bool
+	}{
+		{"default", "", "", true},
+		{"disabled in config", "share_open_pr_pages: false", "", false},
+		{"enabled in config", "share_open_pr_pages: true", "", true},
+		{"disabled by environment", "", "false", false},
+		{"environment overrides true", "share_open_pr_pages: true", "false", false},
+		{"environment overrides false", "share_open_pr_pages: false", "true", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const prefix = "TEST_BULLDOZER_OPTIONS_"
+			if test.env != "" {
+				t.Setenv(prefix+"SHARE_OPEN_PR_PAGES", test.env)
+			}
+			var options Options
+			require.NoError(t, yaml.UnmarshalStrict([]byte(test.config), &options))
+			options.SetValuesFromEnv(prefix)
+			assert.Equal(t, test.enabled, options.OpenPRPageSharingEnabled())
+		})
+	}
+}
 
 func TestIsPassingCheckConclusion(t *testing.T) {
 	for conclusion, expected := range map[string]bool{
