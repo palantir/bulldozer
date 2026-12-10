@@ -17,13 +17,14 @@ package pull
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
+	"golang.org/x/sync/singleflight"
 )
 
 // GitHubPullRequestClient is an interface that wraps the methods used from the github.Client.
@@ -197,18 +198,15 @@ type openPageKey struct {
 	opts   github.PullRequestListOptions
 }
 
-type openPageCall struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	page    openPRPage
-	err     error
+type OpenPullRequestPages struct {
+	group    singleflight.Group
+	shutdown context.Context
+	cancel   context.CancelFunc
 }
 
-type OpenPullRequestPages struct {
-	mu     sync.Mutex
-	active map[openPageKey]*openPageCall
-	closed bool
+func NewOpenPullRequestPages() *OpenPullRequestPages {
+	shutdown, cancel := context.WithCancel(context.Background())
+	return &OpenPullRequestPages{shutdown: shutdown, cancel: cancel}
 }
 
 func (pages *OpenPullRequestPages) ForClient(client *github.Client) Discovery {
@@ -225,62 +223,30 @@ func (pages *OpenPullRequestPages) read(ctx context.Context, key openPageKey) (o
 	if err := ctx.Err(); err != nil {
 		return openPRPage{}, err
 	}
-	pages.mu.Lock()
-	if pages.closed {
-		pages.mu.Unlock()
-		return openPRPage{}, context.Canceled
+	if err := pages.shutdown.Err(); err != nil {
+		return openPRPage{}, err
 	}
-	call := pages.active[key]
-	if call == nil {
-		if pages.active == nil {
-			pages.active = make(map[openPageKey]*openPageCall)
-		}
+	flightKey := fmt.Sprintf("%p:%q:%q:%#v", key.client, key.owner, key.repo, key.opts)
+	value, err, shared := pages.group.Do(flightKey, func() (any, error) {
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		call = &openPageCall{done: make(chan struct{}), cancel: cancel}
-		pages.active[key] = call
-		go pages.fetch(readCtx, key, call)
+		defer cancel()
+		stop := context.AfterFunc(pages.shutdown, cancel)
+		defer stop()
+		return listOpenPage(readCtx, key.client.PullRequests, key.owner, key.repo, key.opts)
+	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return openPRPage{}, ctxErr
 	}
-	call.waiters++
-	pages.mu.Unlock()
-
-	select {
-	case <-call.done:
-		if err := ctx.Err(); err != nil {
-			return openPRPage{}, err
-		}
-		return call.page, call.err
-	case <-ctx.Done():
-		pages.mu.Lock()
-		call.waiters--
-		if call.waiters == 0 && pages.active[key] == call {
-			delete(pages.active, key)
-			call.cancel()
-		}
-		pages.mu.Unlock()
-		return openPRPage{}, ctx.Err()
+	if err != nil {
+		return openPRPage{}, err
 	}
-}
-
-func (pages *OpenPullRequestPages) fetch(ctx context.Context, key openPageKey, call *openPageCall) {
-	defer call.cancel()
-	page, err := listOpenPage(ctx, key.client.PullRequests, key.owner, key.repo, key.opts)
-	pages.mu.Lock()
-	defer pages.mu.Unlock()
-	if pages.active[key] == call {
-		delete(pages.active, key)
-	}
-	page.shared = call.waiters > 1
-	call.page, call.err = page, err
-	close(call.done)
+	page := value.(openPRPage)
+	page.shared = shared
+	return page, nil
 }
 
 func (pages *OpenPullRequestPages) Close() {
-	pages.mu.Lock()
-	defer pages.mu.Unlock()
-	pages.closed = true
-	for _, call := range pages.active {
-		call.cancel()
-	}
+	pages.cancel()
 }
 
 // GetOpenPullRequestsForHeadBranches returns the open pull requests from the branches that have the given SHA as head.

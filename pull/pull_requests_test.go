@@ -18,6 +18,7 @@ package pull
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -67,7 +68,7 @@ func TestOpenPageSharing(t *testing.T) {
 		name      string
 		pages     *OpenPullRequestPages
 		wantCalls int32
-	}{{"enabled", &OpenPullRequestPages{}, 1}, {"disabled", nil, 3}} {
+	}{{"enabled", NewOpenPullRequestPages(), 1}, {"disabled", nil, 3}} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				firstPage, lastPage := make(chan struct{}), make(chan struct{})
@@ -137,7 +138,7 @@ func TestOpenPageSharingKey(t *testing.T) {
 		opts := github.PullRequestListOptions{State: "open", PerPage: 100}
 		otherPage, otherSize := opts, opts
 		otherPage.Page, otherSize.PerPage = 2, 50
-		pages := &OpenPullRequestPages{}
+		pages := NewOpenPullRequestPages()
 		keys := []openPageKey{
 			{first, "owner", "repo", opts}, {second, "owner", "repo", opts},
 			{first, "other", "repo", opts}, {first, "owner", "other", opts},
@@ -161,7 +162,7 @@ func TestOpenPageSharingKey(t *testing.T) {
 
 func TestOpenPageSharingCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var calls, canceled atomic.Int32
+		var calls atomic.Int32
 		release := make(chan struct{})
 		client := pageClient(t, func(req *http.Request) (*http.Response, error) {
 			calls.Add(1)
@@ -169,11 +170,10 @@ func TestOpenPageSharingCancellation(t *testing.T) {
 			case <-release:
 				return pageResponse(req, `[]`), nil
 			case <-req.Context().Done():
-				canceled.Add(1)
 				return nil, req.Context().Err()
 			}
 		})
-		reader := (&OpenPullRequestPages{}).ForClient(client)
+		reader := NewOpenPullRequestPages().ForClient(client)
 		read := func(ctx context.Context) <-chan discoveryResult {
 			return discover(func() ([]*github.PullRequest, error) { return reader.ForSHA(ctx, "owner", "repo", "a") })
 		}
@@ -182,26 +182,22 @@ func TestOpenPageSharingCancellation(t *testing.T) {
 		synctest.Wait()
 		waiterCtx, cancelWaiter := context.WithCancel(t.Context())
 		waiter := read(waiterCtx)
+		healthy := read(t.Context())
 		synctest.Wait()
 		cancelLeader()
-		require.ErrorIs(t, (<-leader).err, context.Canceled)
-		synctest.Wait()
-		assert.Zero(t, canceled.Load())
-		assert.Equal(t, int32(1), calls.Load())
 		cancelWaiter()
-		require.ErrorIs(t, (<-waiter).err, context.Canceled)
-		synctest.Wait()
-		assert.Equal(t, int32(1), canceled.Load())
-		retry := read(t.Context())
 		close(release)
-		require.NoError(t, (<-retry).err)
-		assert.Equal(t, int32(2), calls.Load())
+		require.NoError(t, (<-healthy).err)
+		require.ErrorIs(t, (<-leader).err, context.Canceled)
+		require.ErrorIs(t, (<-waiter).err, context.Canceled)
+		require.ErrorIs(t, (<-read(waiterCtx)).err, context.Canceled)
+		assert.Equal(t, int32(1), calls.Load())
 	})
 }
 
 func TestOpenPageSharingTimeoutAndShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		pages := &OpenPullRequestPages{}
+		pages := NewOpenPullRequestPages()
 		var calls atomic.Int32
 		client := pageClient(t, func(req *http.Request) (*http.Response, error) {
 			calls.Add(1)
@@ -238,13 +234,48 @@ func TestOpenPageSharingRetriesAfterServerError(t *testing.T) {
 			}
 			return pageResponse(req, `[{"number":1,"head":{"sha":"a"}}]`), nil
 		})
-		reader := (&OpenPullRequestPages{}).ForClient(client)
+		reader := NewOpenPullRequestPages().ForClient(client)
 		read := func() ([]*github.PullRequest, error) { return reader.ForSHA(t.Context(), "owner", "repo", "a") }
 		first, second := discover(read), discover(read)
 		synctest.Wait()
 		close(release)
 		require.Error(t, (<-first).err)
 		require.Error(t, (<-second).err)
+		prs, err := read()
+		require.NoError(t, err)
+		require.Len(t, prs, 1)
+		assert.Equal(t, int32(2), calls.Load())
+	})
+}
+
+func TestOpenPageSharingPanicReachesBothCallersAndCanRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		release := make(chan struct{})
+		failure := errors.New("shared read panicked")
+		client := pageClient(t, func(req *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				<-release
+				panic(failure)
+			}
+			return pageResponse(req, `[{"number":1,"head":{"sha":"a"}}]`), nil
+		})
+		reader := NewOpenPullRequestPages().ForClient(client)
+		read := func() ([]*github.PullRequest, error) { return reader.ForSHA(t.Context(), "owner", "repo", "a") }
+		recovered := make(chan any, 2)
+		for range 2 {
+			go func() {
+				defer func() { recovered <- recover() }()
+				_, _ = read()
+			}()
+		}
+		synctest.Wait()
+		close(release)
+		for range 2 {
+			panicErr, ok := (<-recovered).(error)
+			require.True(t, ok, "expected a panic on the caller's goroutine")
+			require.ErrorIs(t, panicErr, failure)
+		}
 		prs, err := read()
 		require.NoError(t, err)
 		require.Len(t, prs, 1)
