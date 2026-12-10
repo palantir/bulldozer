@@ -110,10 +110,10 @@ options:
 #   # Can also be set by the BULLDOZER_OPTIONS_DISABLE_UPDATE_FEATURE environment variable.
 #   disable_update_feature: true
 
-  # Share identical, overlapping open-PR discovery pages between status and check-run
-  # handlers on this server. Enabled by default. To give each event its own read,
-  # set this to false or set BULLDOZER_OPTIONS_SHARE_OPEN_PR_PAGES=false.
-  # share_open_pr_pages: false
+  # By default, status and check-run handlers share overlapping reads of the same
+  # open-PR page. To give each event its own read, set this option to true or set
+  # BULLDOZER_OPTIONS_DISABLE_SHARE_OPEN_PR_PAGES=true.
+  # disable_share_open_pr_pages: true
 
   # Deprecated: An optional personal access token associated with a GitHub user
   # that is used to merge pull requests into protected branches with push

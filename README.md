@@ -516,8 +516,8 @@ open-PR list page at the same time. This only happens on the same server with th
 Each handler still filters by its own commit SHA. Results are not kept for later events.
 
 A handler that joins a request already in progress can see the list as it was just before that handler started.
-If each event needs its own read, set `options.share_open_pr_pages: false` in the server config or set
-`BULLDOZER_OPTIONS_SHARE_OPEN_PR_PAGES=false`. Branch lookups, PR evaluation and writes are unchanged.
+If each event needs its own read, set `options.disable_share_open_pr_pages: true` in the server config or set
+`BULLDOZER_OPTIONS_DISABLE_SHARE_OPEN_PR_PAGES=true`. Branch lookups, PR evaluation and writes are unchanged.
 
 ## Development
 

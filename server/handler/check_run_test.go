@@ -31,16 +31,16 @@ func TestOpenPRPageSharingOption(t *testing.T) {
 		enabled bool
 	}{
 		{"default", "", "", true},
-		{"disabled in config", "share_open_pr_pages: false", "", false},
-		{"enabled in config", "share_open_pr_pages: true", "", true},
-		{"disabled by environment", "", "false", false},
-		{"environment overrides true", "share_open_pr_pages: true", "false", false},
-		{"environment overrides false", "share_open_pr_pages: false", "true", true},
+		{"disabled in config", "disable_share_open_pr_pages: true", "", false},
+		{"enabled in config", "disable_share_open_pr_pages: false", "", true},
+		{"disabled by environment", "", "true", false},
+		{"environment enables sharing", "disable_share_open_pr_pages: true", "false", true},
+		{"environment disables sharing", "disable_share_open_pr_pages: false", "true", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			const prefix = "TEST_BULLDOZER_OPTIONS_"
 			if test.env != "" {
-				t.Setenv(prefix+"SHARE_OPEN_PR_PAGES", test.env)
+				t.Setenv(prefix+"DISABLE_SHARE_OPEN_PR_PAGES", test.env)
 			}
 			var options Options
 			require.NoError(t, yaml.UnmarshalStrict([]byte(test.config), &options))
