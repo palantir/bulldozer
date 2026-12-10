@@ -19,14 +19,18 @@ package pull
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
 	"github.com/google/go-github/v93/github"
+	"github.com/palantir/go-baseapp/appmetrics/emitter/prometheus"
+	"github.com/rcrowley/go-metrics"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -65,10 +69,10 @@ func discover(fn func() ([]*github.PullRequest, error)) <-chan discoveryResult {
 
 func TestOpenPageSharing(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		pages     *OpenPullRequestPages
-		wantCalls int32
-	}{{"enabled", NewOpenPullRequestPages(), 1}, {"disabled", nil, 3}} {
+		name           string
+		sharingEnabled bool
+		wantCalls      int32
+	}{{"enabled", true, 1}, {"disabled", false, 3}} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				firstPage, lastPage := make(chan struct{}), make(chan struct{})
@@ -94,12 +98,25 @@ func TestOpenPageSharing(t *testing.T) {
 					return pageResponse(req, `[{"number":1,"head":{"sha":"a"},"labels":[{"name":"original"}]},{"number":2,"head":{"sha":"b"}},{"number":3,"head":{"sha":"a"}}]`), nil
 				})
 				ctx := t.Context()
-				reader := test.pages.ForClient(client)
+				registry := metrics.NewPrefixedRegistry("bulldozer.")
+				pages := NewOpenPullRequestPages(test.sharingEnabled, registry)
+				reader := pages.ForClient(client)
+				metricsHandler := prometheus.NewHandler(registry, prometheus.Config{})
+				assertScrape := func(reads, fetches int32) {
+					t.Helper()
+					response := httptest.NewRecorder()
+					metricsHandler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/metrics", nil))
+					require.Equal(t, http.StatusOK, response.Code)
+					assert.Contains(t, response.Body.String(), fmt.Sprintf("bulldozer_open_pr_page_reads_total{sharing_enabled=\"%t\"} %d\n", test.sharingEnabled, reads))
+					assert.Contains(t, response.Body.String(), fmt.Sprintf("bulldozer_open_pr_page_fetches_total{sharing_enabled=\"%t\"} %d\n", test.sharingEnabled, fetches))
+				}
+				assertScrape(0, 0)
 				status := discover(func() ([]*github.PullRequest, error) { return reader.ForStatus(ctx, "owner", "repo", "a", nil) })
 				checkA := discover(func() ([]*github.PullRequest, error) { return reader.ForSHA(ctx, "owner", "repo", "a") })
 				checkB := discover(func() ([]*github.PullRequest, error) { return reader.ForSHA(ctx, "owner", "repo", "b") })
 				synctest.Wait()
 				require.Equal(t, test.wantCalls, firstCalls.Load())
+				assertScrape(3, test.wantCalls)
 				close(firstPage)
 				synctest.Wait()
 				require.Equal(t, test.wantCalls, lastCalls.Load())
@@ -120,6 +137,7 @@ func TestOpenPageSharing(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, test.wantCalls+1, firstCalls.Load())
 				assert.Equal(t, test.wantCalls+1, lastCalls.Load())
+				assertScrape(8, 2*(test.wantCalls+1))
 			})
 		})
 	}
@@ -138,7 +156,7 @@ func TestOpenPageSharingKey(t *testing.T) {
 		opts := github.PullRequestListOptions{State: "open", PerPage: 100}
 		otherPage, otherSize := opts, opts
 		otherPage.Page, otherSize.PerPage = 2, 50
-		pages := NewOpenPullRequestPages()
+		pages := NewOpenPullRequestPages(true, metrics.NewRegistry())
 		keys := []openPageKey{
 			{first, "owner", "repo", opts}, {second, "owner", "repo", opts},
 			{first, "other", "repo", opts}, {first, "owner", "other", opts},
@@ -173,7 +191,8 @@ func TestOpenPageSharingCancellation(t *testing.T) {
 				return nil, req.Context().Err()
 			}
 		})
-		reader := NewOpenPullRequestPages().ForClient(client)
+		pages := NewOpenPullRequestPages(true, metrics.NewRegistry())
+		reader := pages.ForClient(client)
 		read := func(ctx context.Context) <-chan discoveryResult {
 			return discover(func() ([]*github.PullRequest, error) { return reader.ForSHA(ctx, "owner", "repo", "a") })
 		}
@@ -192,12 +211,14 @@ func TestOpenPageSharingCancellation(t *testing.T) {
 		require.ErrorIs(t, (<-waiter).err, context.Canceled)
 		require.ErrorIs(t, (<-read(waiterCtx)).err, context.Canceled)
 		assert.Equal(t, int32(1), calls.Load())
+		assert.Equal(t, int64(3), pages.reads.Count())
+		assert.Equal(t, int64(1), pages.fetches.Count())
 	})
 }
 
 func TestOpenPageSharingTimeoutAndShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		pages := NewOpenPullRequestPages()
+		pages := NewOpenPullRequestPages(true, metrics.NewRegistry())
 		var calls atomic.Int32
 		client := pageClient(t, func(req *http.Request) (*http.Response, error) {
 			calls.Add(1)
@@ -218,6 +239,8 @@ func TestOpenPageSharingTimeoutAndShutdown(t *testing.T) {
 		_, err := read()
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, int32(2), calls.Load())
+		assert.Equal(t, int64(3), pages.reads.Count())
+		assert.Equal(t, int64(2), pages.fetches.Count())
 	})
 }
 
@@ -234,13 +257,16 @@ func TestOpenPageSharingRetriesAfterServerError(t *testing.T) {
 			}
 			return pageResponse(req, `[{"number":1,"head":{"sha":"a"}}]`), nil
 		})
-		reader := NewOpenPullRequestPages().ForClient(client)
+		pages := NewOpenPullRequestPages(true, metrics.NewRegistry())
+		reader := pages.ForClient(client)
 		read := func() ([]*github.PullRequest, error) { return reader.ForSHA(t.Context(), "owner", "repo", "a") }
 		first, second := discover(read), discover(read)
 		synctest.Wait()
 		close(release)
 		require.Error(t, (<-first).err)
 		require.Error(t, (<-second).err)
+		assert.Equal(t, int64(2), pages.reads.Count())
+		assert.Equal(t, int64(1), pages.fetches.Count())
 		prs, err := read()
 		require.NoError(t, err)
 		require.Len(t, prs, 1)
@@ -260,7 +286,7 @@ func TestOpenPageSharingPanicReachesBothCallersAndCanRetry(t *testing.T) {
 			}
 			return pageResponse(req, `[{"number":1,"head":{"sha":"a"}}]`), nil
 		})
-		reader := NewOpenPullRequestPages().ForClient(client)
+		reader := NewOpenPullRequestPages(true, metrics.NewRegistry()).ForClient(client)
 		read := func() ([]*github.PullRequest, error) { return reader.ForSHA(t.Context(), "owner", "repo", "a") }
 		recovered := make(chan any, 2)
 		for range 2 {

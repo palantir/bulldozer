@@ -77,9 +77,9 @@ func New(c *Config) (*Server, error) {
 		}
 	}
 
-	var discoveryPages *pull.OpenPullRequestPages
-	if c.Options.OpenPRPageSharingEnabled() {
-		discoveryPages = pull.NewOpenPullRequestPages()
+	sharingEnabled := c.Options.OpenPRPageSharingEnabled()
+	discoveryPages := pull.NewOpenPullRequestPages(sharingEnabled, base.Registry())
+	if sharingEnabled {
 		base.HTTPServer().RegisterOnShutdown(discoveryPages.Close)
 	}
 	baseHandler := handler.Base{

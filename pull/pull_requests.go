@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 	"github.com/pkg/errors"
+	"github.com/rcrowley/go-metrics"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/singleflight"
 )
@@ -199,14 +200,24 @@ type openPageKey struct {
 }
 
 type OpenPullRequestPages struct {
-	group    singleflight.Group
-	shutdown context.Context
-	cancel   context.CancelFunc
+	sharingEnabled bool
+	reads          metrics.Counter
+	fetches        metrics.Counter
+	group          singleflight.Group
+	shutdown       context.Context
+	cancel         context.CancelFunc
 }
 
-func NewOpenPullRequestPages() *OpenPullRequestPages {
+func NewOpenPullRequestPages(sharingEnabled bool, registry metrics.Registry) *OpenPullRequestPages {
 	shutdown, cancel := context.WithCancel(context.Background())
-	return &OpenPullRequestPages{shutdown: shutdown, cancel: cancel}
+	label := fmt.Sprintf("[sharing_enabled:%t]", sharingEnabled)
+	return &OpenPullRequestPages{
+		sharingEnabled: sharingEnabled,
+		reads:          metrics.GetOrRegisterCounter("open_pr_page.reads.total"+label, registry),
+		fetches:        metrics.GetOrRegisterCounter("open_pr_page.fetches.total"+label, registry),
+		shutdown:       shutdown,
+		cancel:         cancel,
+	}
 }
 
 func (pages *OpenPullRequestPages) ForClient(client *github.Client) Discovery {
@@ -226,13 +237,21 @@ func (pages *OpenPullRequestPages) read(ctx context.Context, key openPageKey) (o
 	if err := pages.shutdown.Err(); err != nil {
 		return openPRPage{}, err
 	}
+	pages.reads.Inc(1)
+	fetch := func(readCtx context.Context) (openPRPage, error) {
+		pages.fetches.Inc(1)
+		return listOpenPage(readCtx, key.client.PullRequests, key.owner, key.repo, key.opts)
+	}
+	if !pages.sharingEnabled {
+		return fetch(ctx)
+	}
 	flightKey := fmt.Sprintf("%p:%q:%q:%#v", key.client, key.owner, key.repo, key.opts)
 	value, err, shared := pages.group.Do(flightKey, func() (any, error) {
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		stop := context.AfterFunc(pages.shutdown, cancel)
 		defer stop()
-		return listOpenPage(readCtx, key.client.PullRequests, key.owner, key.repo, key.opts)
+		return fetch(readCtx)
 	})
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return openPRPage{}, ctxErr
