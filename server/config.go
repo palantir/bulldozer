@@ -16,6 +16,7 @@ package server
 
 import (
 	"os"
+	"time"
 
 	"github.com/c2h5oh/datasize"
 	"github.com/palantir/bulldozer/server/handler"
@@ -49,6 +50,10 @@ type LoggingConfig struct {
 
 type CacheConfig struct {
 	MaxSize datasize.ByteSize `yaml:"max_size"`
+
+	// ForkPullRequestsTTL is how long bulldozer keeps the open pull requests from forks in a repository. Zero
+	// uses the default. A negative value disables the cache.
+	ForkPullRequestsTTL time.Duration `yaml:"fork_pull_requests_ttl"`
 }
 
 type WorkerConfig struct {

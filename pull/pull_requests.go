@@ -27,6 +27,7 @@ import (
 type GitHubPullRequestClient interface {
 	ListPullRequestsWithCommit(ctx context.Context, owner, repo, sha string, opts *github.ListOptions) ([]*github.PullRequest, *github.Response, error)
 	List(ctx context.Context, owner, repo string, opts *github.PullRequestListOptions) ([]*github.PullRequest, *github.Response, error)
+	Get(ctx context.Context, owner, repo string, number int) (*github.PullRequest, *github.Response, error)
 }
 
 // GitHubBranchClient is an interface that wraps the methods used from the github.RepositoriesService.
@@ -65,44 +66,12 @@ func getOpenPullRequestsForSHA(ctx context.Context, client GitHubPullRequestClie
 	return results, associated, nil
 }
 
-// ListAllOpenPullRequestsFilteredBySHA returns all open pull requests where the HEAD of the source branch
-// matches the given SHA by fetching all open PRs and filtering.
-func ListAllOpenPullRequestsFilteredBySHA(ctx context.Context, client GitHubPullRequestClient, owner, repo, sha string) ([]*github.PullRequest, error) {
-	logger := zerolog.Ctx(ctx)
-	var results []*github.PullRequest
-	opts := &github.PullRequestListOptions{
-		State:   "open",
-		PerPage: 100,
-	}
-
-	for {
-		prs, resp, err := client.List(ctx, owner, repo, opts)
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed to list pull requests for repository %s/%s", owner, repo)
-		}
-
-		for _, pr := range prs {
-			if pr.Head.GetSHA() == sha {
-				logger.Debug().Msgf("found open pull request with sha %s", pr.Head.GetSHA())
-				results = append(results, pr)
-			}
-		}
-
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
-	}
-
-	return results, nil
-}
-
 // GetOpenPullRequestsForStatus returns all open pull requests where the HEAD of the source branch
 // matches the SHA of a status event. The branches are the branches in the status event, which contain
 // the SHA. A list of all open pull requests is expensive in repositories with many open pull requests,
 // so this function gets it only when the SHA is on no branch and has no pull requests. This is the
-// case for the head of a pull request from a fork.
-func GetOpenPullRequestsForStatus(ctx context.Context, prClient GitHubPullRequestClient, branchClient GitHubBranchClient, owner, repo, sha string, branches []*github.Branch) ([]*github.PullRequest, error) {
+// case for the head of a pull request from a fork. The forks cache keeps the result of this list.
+func GetOpenPullRequestsForStatus(ctx context.Context, prClient GitHubPullRequestClient, branchClient GitHubBranchClient, forks *ForkPullRequestCache, owner, repo, sha string, branches []*github.Branch) ([]*github.PullRequest, error) {
 	logger := zerolog.Ctx(ctx)
 
 	prs, associated, err := getOpenPullRequestsForSHA(ctx, prClient, owner, repo, sha)
@@ -127,8 +96,8 @@ func GetOpenPullRequestsForStatus(ctx context.Context, prClient GitHubPullReques
 		return nil, nil
 	}
 
-	logger.Debug().Msg("SHA is on no branch and has no pull requests, searching all pull requests by SHA")
-	prs, err = ListAllOpenPullRequestsFilteredBySHA(ctx, prClient, owner, repo, sha)
+	logger.Debug().Msg("SHA is on no branch and has no pull requests, searching open pull requests from forks by SHA")
+	prs, err = forks.GetOpenPullRequests(ctx, prClient, owner, repo, sha)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to list open pull requests matching the SHA")
 	}

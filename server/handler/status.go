@@ -46,6 +46,8 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 	repoName := repo.GetName()
 	installationID := githubapp.GetInstallationIDFromEvent(&event)
 	ctx, logger := githubapp.PrepareRepoContext(ctx, installationID, repo)
+	logger = logger.With().Str("status_context", event.GetContext()).Logger()
+	ctx = logger.WithContext(ctx)
 
 	logger.Debug().Msgf("Received status %s event from %s", checkState, checkName)
 
@@ -59,7 +61,7 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 		return errors.Wrap(err, "failed to instantiate github client")
 	}
 
-	prs, err := pull.GetOpenPullRequestsForStatus(ctx, client.PullRequests, client.Repositories, owner, repoName, event.GetSHA(), event.Branches)
+	prs, err := pull.GetOpenPullRequestsForStatus(ctx, client.PullRequests, client.Repositories, h.ForkPullRequestCache, owner, repoName, event.GetSHA(), event.Branches)
 	if err != nil {
 		return errors.Wrap(err, "failed to determine open pull requests matching the status context change")
 	}

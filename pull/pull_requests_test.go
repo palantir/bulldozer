@@ -19,6 +19,7 @@ package pull
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/stretchr/testify/assert"
@@ -39,6 +40,12 @@ func (m *MockGitHubClient) List(ctx context.Context, owner, repo string, opts *g
 	return args.Get(0).([]*github.PullRequest), args.Get(1).(*github.Response), args.Error(2)
 }
 
+func (m *MockGitHubClient) Get(ctx context.Context, owner, repo string, number int) (*github.PullRequest, *github.Response, error) {
+	args := m.Called(ctx, owner, repo, number)
+	pr, _ := args.Get(0).(*github.PullRequest)
+	return pr, args.Get(1).(*github.Response), args.Error(2)
+}
+
 type MockGitHubBranchClient struct {
 	mock.Mock
 }
@@ -52,6 +59,15 @@ func newPullRequest(state, headSHA string) *github.PullRequest {
 	return &github.PullRequest{
 		State: new(state),
 		Head:  &github.PullRequestBranch{SHA: new(headSHA)},
+	}
+}
+
+func newForkPullRequest(number int, state, headSHA string) *github.PullRequest {
+	return &github.PullRequest{
+		Number: new(number),
+		State:  new(state),
+		Head:   &github.PullRequestBranch{SHA: new(headSHA), Repo: &github.Repository{ID: new(int64(2))}},
+		Base:   &github.PullRequestBranch{Repo: &github.Repository{ID: new(int64(1))}},
 	}
 }
 
@@ -92,28 +108,6 @@ func TestGetOpenPullRequestsForSHA_OnlyClosedPullRequests(t *testing.T) {
 	mockClient.AssertExpectations(t)
 }
 
-func TestListOpenPullRequestsForSHA(t *testing.T) {
-	mockClient := new(MockGitHubClient)
-	ctx := context.Background()
-	owner := "owner"
-	repo := "repo"
-	sha := "sha"
-
-	pr := &github.PullRequest{
-		State: new("open"),
-		Head:  &github.PullRequestBranch{SHA: new(sha)},
-	}
-
-	mockClient.On("List", ctx, owner, repo, mock.Anything).Return([]*github.PullRequest{pr}, &github.Response{NextPage: 0}, nil)
-
-	prs, err := ListAllOpenPullRequestsFilteredBySHA(ctx, mockClient, owner, repo, sha)
-	assert.NoError(t, err)
-	assert.Len(t, prs, 1)
-	assert.Equal(t, sha, prs[0].GetHead().GetSHA())
-
-	mockClient.AssertExpectations(t)
-}
-
 func TestGetOpenPullRequestsForStatus_CommitAssociation(t *testing.T) {
 	mockClient := new(MockGitHubClient)
 	branchClient := new(MockGitHubBranchClient)
@@ -122,7 +116,7 @@ func TestGetOpenPullRequestsForStatus_CommitAssociation(t *testing.T) {
 
 	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{newPullRequest("open", "sha")}, &github.Response{NextPage: 0}, nil).Once()
 
-	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", branches)
+	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, nil, "owner", "repo", "sha", branches)
 	assert.NoError(t, err)
 	assert.Len(t, prs, 1)
 
@@ -143,7 +137,7 @@ func TestGetOpenPullRequestsForStatus_HeadBranch(t *testing.T) {
 		return opts.State == "open" && opts.Head == "owner:develop"
 	})).Return([]*github.PullRequest{newPullRequest("open", "sha")}, &github.Response{NextPage: 0}, nil).Once()
 
-	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", branches)
+	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, nil, "owner", "repo", "sha", branches)
 	assert.NoError(t, err)
 	assert.Len(t, prs, 1)
 
@@ -160,7 +154,7 @@ func TestGetOpenPullRequestsForStatus_NoHeadBranch(t *testing.T) {
 	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{newPullRequest("open", "newer")}, &github.Response{NextPage: 0}, nil).Once()
 	branchClient.On("ListBranchesHeadCommit", ctx, "owner", "repo", "sha").Return([]*github.BranchCommit{}, &github.Response{}, nil).Once()
 
-	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", branches)
+	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, nil, "owner", "repo", "sha", branches)
 	assert.NoError(t, err)
 	assert.Empty(t, prs)
 
@@ -173,16 +167,20 @@ func TestGetOpenPullRequestsForStatus_Fork(t *testing.T) {
 	mockClient := new(MockGitHubClient)
 	branchClient := new(MockGitHubBranchClient)
 	ctx := context.Background()
+	forks := NewForkPullRequestCache(time.Minute)
+	pr := newForkPullRequest(2, "open", "sha")
 
-	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{}, &github.Response{NextPage: 0}, nil).Once()
+	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{}, &github.Response{NextPage: 0}, nil).Twice()
 	mockClient.On("List", ctx, "owner", "repo", mock.MatchedBy(func(opts *github.PullRequestListOptions) bool {
 		return opts.State == "open" && opts.Head == ""
-	})).Return([]*github.PullRequest{newPullRequest("open", "other"), newPullRequest("open", "sha")}, &github.Response{NextPage: 0}, nil).Once()
+	})).Return([]*github.PullRequest{newForkPullRequest(1, "open", "other"), pr}, &github.Response{NextPage: 0}, nil).Once()
+	mockClient.On("Get", ctx, "owner", "repo", 2).Return(pr, &github.Response{}, nil).Twice()
 
-	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", nil)
-	assert.NoError(t, err)
-	assert.Len(t, prs, 1)
-	assert.Equal(t, "sha", prs[0].GetHead().GetSHA())
+	for range 2 {
+		prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, forks, "owner", "repo", "sha", nil)
+		assert.NoError(t, err)
+		assert.Equal(t, []*github.PullRequest{pr}, prs)
+	}
 
 	mockClient.AssertExpectations(t)
 	branchClient.AssertNotCalled(t, "ListBranchesHeadCommit", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
@@ -195,7 +193,7 @@ func TestGetOpenPullRequestsForStatus_DeletedBranch(t *testing.T) {
 
 	mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{newPullRequest("closed", "sha")}, &github.Response{NextPage: 0}, nil).Once()
 
-	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", nil)
+	prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, nil, "owner", "repo", "sha", nil)
 	assert.NoError(t, err)
 	assert.Empty(t, prs)
 
@@ -212,7 +210,7 @@ func TestGetOpenPullRequestsForStatus_Errors(t *testing.T) {
 		mockClient := new(MockGitHubClient)
 		mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{}, &github.Response{}, assert.AnError).Once()
 
-		prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, new(MockGitHubBranchClient), "owner", "repo", "sha", branches)
+		prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, new(MockGitHubBranchClient), nil, "owner", "repo", "sha", branches)
 		assert.Error(t, err)
 		assert.Nil(t, prs)
 		mockClient.AssertExpectations(t)
@@ -224,7 +222,7 @@ func TestGetOpenPullRequestsForStatus_Errors(t *testing.T) {
 		mockClient.On("ListPullRequestsWithCommit", ctx, "owner", "repo", "sha", mock.Anything).Return([]*github.PullRequest{}, &github.Response{NextPage: 0}, nil).Once()
 		branchClient.On("ListBranchesHeadCommit", ctx, "owner", "repo", "sha").Return([]*github.BranchCommit{}, &github.Response{}, assert.AnError).Once()
 
-		prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, "owner", "repo", "sha", branches)
+		prs, err := GetOpenPullRequestsForStatus(ctx, mockClient, branchClient, nil, "owner", "repo", "sha", branches)
 		assert.Error(t, err)
 		assert.Nil(t, prs)
 		mockClient.AssertExpectations(t)

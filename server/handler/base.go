@@ -29,6 +29,7 @@ type Base struct {
 	githubapp.ClientCreator
 
 	ConfigFetcher            *ConfigFetcher
+	ForkPullRequestCache     *pull.ForkPullRequestCache
 	PushRestrictionUserToken string
 	DisableUpdateFeature     bool
 }

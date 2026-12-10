@@ -50,8 +50,17 @@ logging:
 # oldest entries are evicted. Size properties can use any format supported by
 # https://github.com/c2h5oh/datasize
 #
+# fork_pull_requests_ttl sets how long bulldozer keeps the open pull requests
+# from forks in a repository. Bulldozer lists all open pull requests when a
+# status or check run is for a commit that is on no branch of the repository.
+# When a server gets an event that opens, closes, or changes the head of a pull
+# request from a fork, it removes the pull requests of that repository from its
+# cache. Other servers use their cached pull requests until this time passes.
+# A negative value disables the cache. The default is shown below.
+#
 # cache:
 #   max_size: "50MB"
+#   fork_pull_requests_ttl: 2m
 
 # Options for webhook processing workers. Events are dropped if the queue is
 # full. The defaults are shown below.

@@ -47,6 +47,13 @@ func (h *PullRequest) Handle(ctx context.Context, eventType, deliveryID string, 
 
 	logger.Debug().Msgf("Received pull_request %s event", event.GetAction())
 
+	switch event.GetAction() {
+	case "opened", "reopened", "synchronize", "closed":
+		if pull.IsFromFork(event.GetPullRequest()) {
+			h.ForkPullRequestCache.Invalidate(owner, repoName)
+		}
+	}
+
 	if event.GetAction() == "closed" {
 		logger.Debug().Msg("Doing nothing since pull request is closed")
 		return nil
