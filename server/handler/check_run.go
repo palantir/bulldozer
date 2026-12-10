@@ -46,6 +46,8 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 	installationID := githubapp.GetInstallationIDFromEvent(&event)
 
 	ctx, logger := githubapp.PrepareRepoContext(ctx, installationID, repo)
+	logger = logger.With().Str("check_run_name", event.GetCheckRun().GetName()).Logger()
+	ctx = logger.WithContext(ctx)
 
 	if event.GetAction() != "completed" {
 		logger.Debug().Msgf("Doing nothing since check_run action was %q instead of 'completed'", event.GetAction())
@@ -72,8 +74,8 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 			logger.Debug().Msg("No pull requests associated with the check run, searching pull requests from other branches with the SHA as head")
 			prs, err = pull.GetOpenPullRequestsForHeadBranches(ctx, client.PullRequests, client.Repositories, owner, repoName, sha, headBranch)
 		} else {
-			logger.Debug().Msg("No pull requests associated with the check run, searching all pull requests by SHA")
-			prs, err = pull.ListAllOpenPullRequestsFilteredBySHA(ctx, client.PullRequests, owner, repoName, sha)
+			logger.Debug().Msg("No pull requests associated with the check run, searching open pull requests from forks by SHA")
+			prs, err = h.ForkPullRequestCache.GetOpenPullRequests(ctx, client.PullRequests, owner, repoName, sha)
 		}
 		if err != nil {
 			return errors.Wrap(err, "failed to determine open pull requests matching the check run")

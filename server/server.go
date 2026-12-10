@@ -16,10 +16,12 @@ package server
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/c2h5oh/datasize"
 	"github.com/die-net/lrucache"
 	"github.com/gregjones/httpcache"
+	"github.com/palantir/bulldozer/pull"
 	"github.com/palantir/bulldozer/server/handler"
 	"github.com/palantir/bulldozer/version"
 	"github.com/palantir/go-baseapp/baseapp"
@@ -55,6 +57,11 @@ func New(c *Config) (*Server, error) {
 		maxSize = int64(c.Cache.MaxSize)
 	}
 
+	forkPullRequestsTTL := 2 * time.Minute
+	if c.Cache.ForkPullRequestsTTL != 0 {
+		forkPullRequestsTTL = c.Cache.ForkPullRequestsTTL
+	}
+
 	userAgent := fmt.Sprintf("%s/%s", c.Options.AppName, version.GetVersion())
 	clientCreator, err := githubapp.NewDefaultCachingClientCreator(
 		c.Github,
@@ -87,6 +94,7 @@ func New(c *Config) (*Server, error) {
 			),
 			c.Options.DefaultRepositoryConfig,
 		),
+		ForkPullRequestCache: pull.NewForkPullRequestCache(forkPullRequestsTTL),
 
 		PushRestrictionUserToken: c.Options.PushRestrictionUserToken,
 		DisableUpdateFeature:     c.Options.DisableUpdateFeature,
