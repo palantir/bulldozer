@@ -26,6 +26,7 @@ import (
 
 type Status struct {
 	Base
+	DiscoveryPages *pull.OpenPullRequestPages
 }
 
 func (h *Status) Handles() []string {
@@ -59,7 +60,7 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 		return errors.Wrap(err, "failed to instantiate github client")
 	}
 
-	prs, err := pull.GetOpenPullRequestsForStatus(ctx, client.PullRequests, client.Repositories, owner, repoName, event.GetSHA(), event.Branches)
+	prs, err := h.DiscoveryPages.ForClient(client).ForStatus(ctx, owner, repoName, event.GetSHA(), event.Branches)
 	if err != nil {
 		return errors.Wrap(err, "failed to determine open pull requests matching the status context change")
 	}

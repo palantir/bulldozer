@@ -509,6 +509,29 @@ options:
   disable_update_feature: true
 ```
 
+### Sharing open pull request discovery reads
+
+By default, status and check-run handlers share a GitHub request when their fallback scans need the same
+open-PR list page at the same time. This only happens on the same server with the same installation client.
+Each handler still filters by its own commit SHA. Results are not kept for later events.
+
+A handler that joins a request already in progress can see the list as it was just before that handler started.
+If each event needs its own read, set `options.disable_share_open_pr_pages: true` in the server config or set
+`BULLDOZER_OPTIONS_DISABLE_SHARE_OPEN_PR_PAGES=true`. Branch lookups, PR evaluation and writes are unchanged.
+
+`/api/metrics` exposes two counters for unfiltered open-PR page discovery. With the default app name:
+
+- `bulldozer_open_pr_page_reads_total` counts each eligible page requested by a handler, including callers that join an in-flight read.
+- `bulldozer_open_pr_page_fetches_total` counts calls to the GitHub client's list endpoint, including failed attempts. It is measured before HTTP caching or retries, not on the GitHub server.
+
+Both have a `sharing_enabled` label (`true` or `false`). To see the percentage of eligible reads that avoided a separate client fetch over ten minutes:
+
+```promql
+100 * (1 - sum by (sharing_enabled) (rate(bulldozer_open_pr_page_fetches_total[10m]))
+         / sum by (sharing_enabled) (rate(bulldozer_open_pr_page_reads_total[10m])))
+```
+
+With sharing disabled and some traffic, expect 0%: the counters measure fetches actually avoided, not potential overlap. With no eligible reads the percentage is undefined.
 
 ## Development
 

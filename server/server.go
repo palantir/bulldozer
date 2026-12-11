@@ -20,6 +20,7 @@ import (
 	"github.com/c2h5oh/datasize"
 	"github.com/die-net/lrucache"
 	"github.com/gregjones/httpcache"
+	"github.com/palantir/bulldozer/pull"
 	"github.com/palantir/bulldozer/server/handler"
 	"github.com/palantir/bulldozer/version"
 	"github.com/palantir/go-baseapp/baseapp"
@@ -76,6 +77,11 @@ func New(c *Config) (*Server, error) {
 		}
 	}
 
+	sharingEnabled := c.Options.OpenPRPageSharingEnabled()
+	discoveryPages := pull.NewOpenPullRequestPages(sharingEnabled, base.Registry())
+	if sharingEnabled {
+		base.HTTPServer().RegisterOnShutdown(discoveryPages.Close)
+	}
 	baseHandler := handler.Base{
 		ClientCreator: clientCreator,
 		ConfigFetcher: handler.NewConfigFetcher(
@@ -104,12 +110,12 @@ func New(c *Config) (*Server, error) {
 
 	webhookHandler := githubapp.NewEventDispatcher(
 		[]githubapp.EventHandler{
-			&handler.CheckRun{Base: baseHandler},
+			&handler.CheckRun{Base: baseHandler, DiscoveryPages: discoveryPages},
 			&handler.IssueComment{Base: baseHandler},
 			&handler.PullRequest{Base: baseHandler},
 			&handler.PullRequestReview{Base: baseHandler},
 			&handler.Push{Base: baseHandler},
-			&handler.Status{Base: baseHandler},
+			&handler.Status{Base: baseHandler, DiscoveryPages: discoveryPages},
 		},
 		c.Github.App.WebhookSecret,
 		githubapp.WithErrorCallback(githubapp.MetricsErrorCallback(base.Registry())),

@@ -110,6 +110,11 @@ options:
 #   # Can also be set by the BULLDOZER_OPTIONS_DISABLE_UPDATE_FEATURE environment variable.
 #   disable_update_feature: true
 
+  # By default, status and check-run handlers share overlapping reads of the same
+  # open-PR page. To give each event its own read, set this option to true or set
+  # BULLDOZER_OPTIONS_DISABLE_SHARE_OPEN_PR_PAGES=true.
+  # disable_share_open_pr_pages: true
+
   # Deprecated: An optional personal access token associated with a GitHub user
   # that is used to merge pull requests into protected branches with push
   # restrictions. Can also be set by the BULLDOZER_OPTIONS_PUSH_RESTRICTION_USER_TOKEN

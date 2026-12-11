@@ -26,6 +26,7 @@ import (
 
 type CheckRun struct {
 	Base
+	DiscoveryPages *pull.OpenPullRequestPages
 }
 
 func (h *CheckRun) Handles() []string {
@@ -73,7 +74,7 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 			prs, err = pull.GetOpenPullRequestsForHeadBranches(ctx, client.PullRequests, client.Repositories, owner, repoName, sha, headBranch)
 		} else {
 			logger.Debug().Msg("No pull requests associated with the check run, searching all pull requests by SHA")
-			prs, err = pull.ListAllOpenPullRequestsFilteredBySHA(ctx, client.PullRequests, owner, repoName, sha)
+			prs, err = h.DiscoveryPages.ForClient(client).ForSHA(ctx, owner, repoName, sha)
 		}
 		if err != nil {
 			return errors.Wrap(err, "failed to determine open pull requests matching the check run")
