@@ -69,6 +69,11 @@ github:
   # GITHUB_V3_API_URL environment variable. For GitHub Enterprise
   # Server, this should be "https://github.example.com/api/v3"
   v3_api_url: "https://api.github.com"
+  # The URL for v4 (GraphQL) API requests, used to add pull requests to merge
+  # queues. Can also be set by the GITHUB_V4_API_URL environment variable. If
+  # unset, it is derived from v3_api_url. For GitHub Enterprise Server, this
+  # should be "https://github.example.com/api/graphql"
+  # v4_api_url: "https://api.github.com/graphql"
   app:
     # The integration ID of the GitHub app. Can also be set by the
     # GITHUB_APP_INTEGRATION_ID environment variable.

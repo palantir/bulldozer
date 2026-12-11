@@ -32,7 +32,8 @@ const MaxPullRequestPollCount = 5
 
 type Merger interface {
 	// Merge merges the pull request in the context using the commit message
-	// and options. It returns the SHA of the merge commit on success.
+	// and options. It returns the SHA of the merge commit on success, or
+	// ErrQueued if the pull request is in a merge queue instead.
 	Merge(ctx context.Context, pullCtx pull.Context, method MergeMethod, msg CommitMessage) (string, error)
 
 	// DeleteHead deletes the head branch of the pull request in the context.
@@ -288,6 +289,12 @@ func attemptMerge(ctx context.Context, pullCtx pull.Context, merger Merger, meth
 
 	logger.Info().Msgf("Attempting to merge pull request with method %s", method)
 	sha, err := merger.Merge(ctx, pullCtx, method, msg)
+	if errors.Is(err, ErrQueued) {
+		// The queue merges the pull request later. Report it as not merged so
+		// that the head branch, which the queue still needs, is not deleted.
+		logger.Info().Msg("Pull request is in the merge queue")
+		return false, false
+	}
 	if err != nil {
 		gerr, ok := errors.Cause(err).(*github.ErrorResponse)
 		if !ok {

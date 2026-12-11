@@ -23,17 +23,37 @@ import (
 
 	"github.com/google/go-github/v93/github"
 	"github.com/palantir/go-githubapp/githubapp"
+	"github.com/shurcooL/githubv4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type staticClientCreator struct {
 	githubapp.ClientCreator
-	client *github.Client
+	client        *github.Client
+	v4client      *githubv4.Client
+	tokenClient   *github.Client
+	tokenV4client *githubv4.Client
+
+	v4clients int
 }
 
 func (cc *staticClientCreator) NewInstallationClient(installationID int64) (*github.Client, error) {
 	return cc.client, nil
+}
+
+func (cc *staticClientCreator) NewInstallationV4Client(installationID int64) (*githubv4.Client, error) {
+	cc.v4clients++
+	return cc.v4client, nil
+}
+
+func (cc *staticClientCreator) NewTokenClient(token string) (*github.Client, error) {
+	return cc.tokenClient, nil
+}
+
+func (cc *staticClientCreator) NewTokenV4Client(token string) (*githubv4.Client, error) {
+	cc.v4clients++
+	return cc.tokenV4client, nil
 }
 
 func TestIssueCommentOnlyLoadsPullRequests(t *testing.T) {

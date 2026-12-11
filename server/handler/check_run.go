@@ -107,7 +107,7 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 			logger.Debug().Msgf("Skipping updates to pull request due to server configuration override")
 		} else {
 			base, _ := pullCtx.Branches()
-			didUpdatePR, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, config, fullPR, base)
+			didUpdatePR, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, installationID, config, fullPR, base)
 			if err != nil {
 				logger.Error().Err(errors.WithStack(err)).Msg("Error updating pull request")
 			}
@@ -115,7 +115,7 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 				continue
 			}
 		}
-		if err := h.ProcessPullRequest(ctx, pullCtx, client, config, fullPR); err != nil {
+		if err := h.ProcessPullRequest(ctx, pullCtx, client, installationID, config, fullPR); err != nil {
 			logger.Error().Err(errors.WithStack(err)).Msg("Error processing pull request")
 		}
 	}

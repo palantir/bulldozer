@@ -345,6 +345,37 @@ merge:
 Anything that's contained between two `==COMMIT_MSG==` strings will become the
 commit message instead of whole pull request body.
 
+#### Does bulldozer work with merge queues?
+
+Yes. If the target branch requires a [merge queue][], GitHub rejects direct
+merges, and bulldozer adds the pull request to the queue instead. The queue
+then merges the pull request once its checks pass on the merge group.
+
+* Bulldozer still decides _when_ to add a pull request to the queue, using the
+  same trigger, ignore, and required status conditions as for direct merges.
+* The queue decides _how_ to merge: its merge method and commit message apply,
+  and the `method`, `merge_method`, and `options.squash` settings are ignored.
+  The `ff-only` method is not supported, because a merge queue creates its own
+  commits.
+* `delete_after_merge` does not apply, because the queue merges later. Enable
+  GitHub's [automatic deletion of head branches][auto delete] instead.
+* Bulldozer does not update pull requests that are in the queue. The queue
+  already tests them against the latest target branch.
+* If a pull request is removed from the queue, for example because its checks
+  failed in the queue or someone removed it, bulldozer does not add it back
+  until the pull request has a newer commit. To retry without one, add the
+  pull request to the queue on GitHub.
+* If bulldozer may bypass the branch's rules, GitHub accepts its direct merges
+  and the queue is skipped.
+
+Adding pull requests to a queue requires the "Merge queues" permission
+described in [GitHub App Configuration](#github-app-configuration). Bulldozer
+uses the GitHub GraphQL API for this, at `github.v4_api_url` in the server
+configuration, which is derived from `github.v3_api_url` if unset.
+
+[merge queue]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue
+[auto delete]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-the-automatic-deletion-of-branches
+
 #### What if I don't want to put config files into each repo?
 
 You can add default repository configuration in your bulldozer config file.
@@ -461,6 +492,7 @@ The app requires these permissions:
 | Repository metadata | Read-only | Basic repository data |
 | Pull requests | Read & write | Merge and close pull requests |
 | Commit status | Read-only | Evaluate pull request status |
+| Merge queues | Read & write | Add pull requests to [merge queues](#does-bulldozer-work-with-merge-queues) |
 
 The app should be subscribed to these events:
 

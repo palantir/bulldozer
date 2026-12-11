@@ -21,9 +21,10 @@ import (
 	"github.com/palantir/bulldozer/pull"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
+	"github.com/shurcooL/githubv4"
 )
 
-func UpdatePR(ctx context.Context, pullCtx pull.Context, client *github.Client, pr *github.PullRequest, updateConfig UpdateConfig, baseRef string) bool {
+func UpdatePR(ctx context.Context, pullCtx pull.Context, client *github.Client, v4client *githubv4.Client, pr *github.PullRequest, updateConfig UpdateConfig, baseRef string) bool {
 	logger := zerolog.Ctx(ctx)
 
 	if pr.GetState() == "closed" {
@@ -43,6 +44,16 @@ func UpdatePR(ctx context.Context, pullCtx pull.Context, client *github.Client, 
 	}
 	if comparison.GetBehindBy() == 0 {
 		logger.Debug().Msg("Pull request is not out of date, not updating")
+		return false
+	}
+
+	// A merge queue tests the pull request against the latest base branch, so
+	// an update is not needed while the pull request is queued, and it would
+	// push a new head commit while the queue tests the old one
+	if state, err := getMergeQueueState(ctx, v4client, pullCtx); err != nil {
+		logger.Debug().Err(err).Msg("Failed to determine if pull request is in a merge queue, updating anyway")
+	} else if state.Queued {
+		logger.Debug().Msg("Pull request is in the merge queue, not updating")
 		return false
 	}
 

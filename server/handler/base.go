@@ -60,7 +60,7 @@ func (b *Base) FetchConfig(ctx context.Context, client *github.Client, owner, re
 	return fc.Config, nil
 }
 
-func (b *Base) ProcessPullRequest(ctx context.Context, pullCtx pull.Context, client *github.Client, config *bulldozer.Config, pr *github.PullRequest) error {
+func (b *Base) ProcessPullRequest(ctx context.Context, pullCtx pull.Context, client *github.Client, installationID int64, config *bulldozer.Config, pr *github.PullRequest) error {
 	logger := zerolog.Ctx(ctx)
 
 	if config == nil {
@@ -68,27 +68,48 @@ func (b *Base) ProcessPullRequest(ctx context.Context, pullCtx pull.Context, cli
 		return nil
 	}
 
-	merger := bulldozer.NewGitHubMerger(client)
-	if b.PushRestrictionUserToken != "" {
-		tokenClient, err := b.NewTokenClient(b.PushRestrictionUserToken)
-		if err != nil {
-			return errors.Wrap(err, "failed to create token client")
-		}
-		merger = bulldozer.NewPushRestrictionMerger(merger, bulldozer.NewGitHubMerger(tokenClient))
-	}
-
 	shouldMerge, err := bulldozer.ShouldMergePR(ctx, pullCtx, config.Merge)
 	if err != nil {
 		return errors.Wrap(err, "unable to determine merge status")
 	}
 	if shouldMerge {
+		merger, err := b.newMerger(client, installationID)
+		if err != nil {
+			return err
+		}
 		bulldozer.MergePR(ctx, pullCtx, merger, config.Merge)
 	}
 
 	return nil
 }
 
-func (b *Base) UpdatePullRequest(ctx context.Context, pullCtx pull.Context, client *github.Client, config *bulldozer.Config, pr *github.PullRequest, baseRef string) (bool, error) {
+// newMerger returns a Merger that merges as the app, or as the owner of
+// PushRestrictionUserToken on branches with push restrictions. Each identity
+// adds pull requests to merge queues itself.
+func (b *Base) newMerger(client *github.Client, installationID int64) (bulldozer.Merger, error) {
+	v4client, err := b.NewInstallationV4Client(installationID)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to create github v4 client")
+	}
+	merger := bulldozer.NewMergeQueueMerger(bulldozer.NewGitHubMerger(client), v4client)
+
+	if b.PushRestrictionUserToken == "" {
+		return merger, nil
+	}
+
+	tokenClient, err := b.NewTokenClient(b.PushRestrictionUserToken)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to create token client")
+	}
+	tokenV4Client, err := b.NewTokenV4Client(b.PushRestrictionUserToken)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to create token v4 client")
+	}
+	restricted := bulldozer.NewMergeQueueMerger(bulldozer.NewGitHubMerger(tokenClient), tokenV4Client)
+	return bulldozer.NewPushRestrictionMerger(merger, restricted), nil
+}
+
+func (b *Base) UpdatePullRequest(ctx context.Context, pullCtx pull.Context, client *github.Client, installationID int64, config *bulldozer.Config, pr *github.PullRequest, baseRef string) (bool, error) {
 	logger := zerolog.Ctx(ctx)
 
 	if config == nil {
@@ -104,7 +125,11 @@ func (b *Base) UpdatePullRequest(ctx context.Context, pullCtx pull.Context, clie
 	didUpdatePR := false
 
 	if shouldUpdate {
-		didUpdatePR = bulldozer.UpdatePR(ctx, pullCtx, client, pr, config.Update, baseRef)
+		v4client, err := b.NewInstallationV4Client(installationID)
+		if err != nil {
+			return false, errors.Wrap(err, "failed to create github v4 client")
+		}
+		didUpdatePR = bulldozer.UpdatePR(ctx, pullCtx, client, v4client, pr, config.Update, baseRef)
 	}
 
 	return didUpdatePR, nil

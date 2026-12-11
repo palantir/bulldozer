@@ -47,8 +47,14 @@ func (h *PullRequest) Handle(ctx context.Context, eventType, deliveryID string, 
 
 	logger.Debug().Msgf("Received pull_request %s event", event.GetAction())
 
-	if event.GetAction() == "closed" {
+	switch event.GetAction() {
+	case "closed":
 		logger.Debug().Msg("Doing nothing since pull request is closed")
+		return nil
+	case "enqueued", "dequeued":
+		// The merge queue already handles the pull request, or removed it on
+		// purpose, so re-evaluating it would only cost API requests
+		logger.Debug().Msgf("Doing nothing since pull request was %s", event.GetAction())
 		return nil
 	}
 
@@ -73,7 +79,7 @@ func (h *PullRequest) Handle(ctx context.Context, eventType, deliveryID string, 
 			logger.Debug().Msgf("Skipping updates to pull request due to server configuration override")
 		} else {
 			base, _ := pullCtx.Branches()
-			didUpdatePR, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, config, pr, base)
+			didUpdatePR, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, installationID, config, pr, base)
 			if err != nil {
 				logger.Error().Err(errors.WithStack(err)).Msg("Error updating pull request")
 			}
@@ -84,7 +90,7 @@ func (h *PullRequest) Handle(ctx context.Context, eventType, deliveryID string, 
 		}
 	}
 
-	if err := h.ProcessPullRequest(ctx, pullCtx, client, config, pr); err != nil {
+	if err := h.ProcessPullRequest(ctx, pullCtx, client, installationID, config, pr); err != nil {
 		logger.Error().Err(errors.WithStack(err)).Msg("Error processing pull request")
 	}
 

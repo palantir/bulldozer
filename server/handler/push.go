@@ -86,7 +86,7 @@ func (h *Push) Handle(ctx context.Context, eventType, deliveryID string, payload
 		logger.Debug().Msgf("Considering pull request for update")
 
 		pullCtx := pull.NewGithubContext(client, pr)
-		if _, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, config, pr, baseRef); err != nil {
+		if _, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, installationID, config, pr, baseRef); err != nil {
 			logger.Error().Err(errors.WithStack(err)).Msg("Error updating pull request")
 		}
 	}
