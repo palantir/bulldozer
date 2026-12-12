@@ -1,0 +1,6 @@
+type: fix
+fix:
+  description: |-
+    Use an empty squash message when the PR body is empty. An empty body now returns the same single-space message as the delimiter and `empty_body` paths, so the squash commit does not fall back to GitHub's default message. Adds a `pullRequestBodyEmpty` test case. Fixes #886.
+  links:
+  - https://github.com/palantir/bulldozer/pull/887

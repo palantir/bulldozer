@@ -380,8 +380,12 @@ func calculateCommitMessage(ctx context.Context, pullCtx pull.Context, option Sq
 			} else {
 				commitMessage = emptyMessage
 			}
+		} else if body := pullCtx.Body(); body != "" {
+			commitMessage = body
 		} else {
-			commitMessage = pullCtx.Body()
+			// an empty string would select GitHub's default message, which
+			// summarizes the commits, instead of the empty PR body
+			commitMessage = emptyMessage
 		}
 	case EmptyBody:
 		commitMessage = emptyMessage
