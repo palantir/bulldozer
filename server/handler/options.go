@@ -39,7 +39,12 @@ type Options struct {
 
 	ConfigurationV0Paths []string `yaml:"configuration_v0_paths"`
 
-	DisableUpdateFeature bool `yaml:"disable_update_feature"`
+	DisableUpdateFeature    bool `yaml:"disable_update_feature"`
+	DisableShareOpenPRPages bool `yaml:"disable_share_open_pr_pages"`
+}
+
+func (o *Options) OpenPRPageSharingEnabled() bool {
+	return !o.DisableShareOpenPRPages
 }
 
 func (o *Options) fillDefaults() {
@@ -63,6 +68,7 @@ func (o *Options) SetValuesFromEnv(prefix string) {
 	setStringFromEnv("SHARED_REPOSITORY", prefix, &o.SharedRepository)
 	setStringFromEnv("SHARED_CONFIGURATION_PATH", prefix, &o.SharedConfigurationPath)
 	setBooleanFromEnv("DISABLE_UPDATE_FEATURE", prefix, &o.DisableUpdateFeature)
+	setBooleanFromEnv("DISABLE_SHARE_OPEN_PR_PAGES", prefix, &o.DisableShareOpenPRPages)
 	setStringFromEnv("PUSH_RESTRICTION_USER_TOKEN", prefix, &o.PushRestrictionUserToken)
 	o.fillDefaults()
 }
