@@ -60,6 +60,9 @@ type MockPullContext struct {
 
 	IsDraftValue   bool
 	AutoMergeValue bool
+
+	MergeQueueValue    *pull.MergeQueueState
+	MergeQueueErrValue error
 }
 
 func (c *MockPullContext) Owner() string {
@@ -135,6 +138,10 @@ func (c *MockPullContext) IsDraft(ctx context.Context) bool {
 
 func (c *MockPullContext) AutoMerge(ctx context.Context) bool {
 	return c.AutoMergeValue
+}
+
+func (c *MockPullContext) MergeQueue(ctx context.Context) (*pull.MergeQueueState, error) {
+	return c.MergeQueueValue, c.MergeQueueErrValue
 }
 
 // type assertion

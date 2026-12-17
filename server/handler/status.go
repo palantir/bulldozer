@@ -60,6 +60,11 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 		return errors.Wrap(err, "failed to instantiate github client")
 	}
 
+	v4client, err := h.ClientCreator.NewInstallationV4Client(installationID)
+	if err != nil {
+		return errors.Wrap(err, "failed to instantiate github v4 client")
+	}
+
 	prs, err := h.DiscoveryPages.ForClient(client).ForStatus(ctx, owner, repoName, event.GetSHA(), event.Branches)
 	if err != nil {
 		return errors.Wrap(err, "failed to determine open pull requests matching the status context change")
@@ -71,7 +76,7 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 	}
 
 	for _, pr := range prs {
-		pullCtx := pull.NewGithubContext(client, pr)
+		pullCtx := pull.NewGithubContext(client, v4client, pr)
 		logger := logger.With().Int(githubapp.LogKeyPRNum, pr.GetNumber()).Logger()
 		config, err := h.FetchConfigForPR(ctx, client, pr)
 		if err != nil {
@@ -90,7 +95,7 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 				continue
 			}
 		}
-		if err := h.ProcessPullRequest(logger.WithContext(ctx), pullCtx, client, config, pr); err != nil {
+		if err := h.ProcessPullRequest(logger.WithContext(ctx), pullCtx, client, v4client, config, pr); err != nil {
 			logger.Error().Err(errors.WithStack(err)).Msg("Error processing pull request")
 		}
 	}

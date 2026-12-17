@@ -16,6 +16,7 @@ package server
 
 import (
 	"os"
+	"strings"
 
 	"github.com/c2h5oh/datasize"
 	"github.com/palantir/bulldozer/server/handler"
@@ -63,6 +64,11 @@ func ParseConfig(bytes []byte) (*Config, error) {
 	}
 
 	c.Github.SetValuesFromEnv("")
+	if c.Github.V4APIURL == "" {
+		// Older configurations do not set this because bulldozer did not use
+		// the v4 API before it supported merge queues
+		c.Github.V4APIURL = v4APIURL(c.Github.V3APIURL)
+	}
 
 	envPrefix := DefaultEnvPrefix
 	if v, ok := os.LookupEnv("BULLDOZER_ENV_PREFIX"); ok {
@@ -73,4 +79,14 @@ func ParseConfig(bytes []byte) (*Config, error) {
 	c.Options.SetValuesFromEnv(envPrefix + "OPTIONS_")
 
 	return &c, nil
+}
+
+// v4APIURL derives the GraphQL API URL from the REST API URL: GitHub.com
+// serves it at https://api.github.com/graphql and GitHub Enterprise Server at
+// https://github.example.com/api/graphql.
+func v4APIURL(v3APIURL string) string {
+	if v3APIURL == "" {
+		return "https://api.github.com/graphql"
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(v3APIURL, "/"), "/v3") + "/graphql"
 }

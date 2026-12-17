@@ -46,6 +46,16 @@ func UpdatePR(ctx context.Context, pullCtx pull.Context, client *github.Client, 
 		return false
 	}
 
+	// A merge queue tests the pull request against the latest base branch, so
+	// an update is not needed while the pull request is queued, and it would
+	// push a new head commit while the queue tests the old one
+	if state, err := pullCtx.MergeQueue(ctx); err != nil {
+		logger.Debug().Err(err).Msg("Failed to determine if pull request is in a merge queue, updating anyway")
+	} else if state.Queued {
+		logger.Debug().Msg("Pull request is in the merge queue, not updating")
+		return false
+	}
+
 	logger.Debug().Msg("Pull request is not up to date, attempting an update")
 	mergeCommit, _, err := client.Repositories.Merge(ctx, pullCtx.Owner(), pullCtx.Repo(), github.RepositoryMergeRequest{
 		Base: pr.Head.GetRef(),

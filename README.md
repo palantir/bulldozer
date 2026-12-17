@@ -345,6 +345,19 @@ merge:
 Anything that's contained between two `==COMMIT_MSG==` strings will become the
 commit message instead of whole pull request body.
 
+#### Does bulldozer work with merge queues?
+
+Yes, without configuration changes. If the target branch requires a
+[merge queue][], bulldozer adds pull requests to the queue instead of merging
+them, and the queue merges them with its own merge method and commit message,
+so `ff-only` is not supported. If commits are pushed to a pull request in the
+queue, bulldozer removes it, because the queue would merge it without them, and
+adds it again once the new commits are ready. If a pull request leaves the
+queue for another reason, bulldozer adds it again only after a new commit. This
+requires the "Merge queues" permission.
+
+[merge queue]: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue
+
 #### What if I don't want to put config files into each repo?
 
 You can add default repository configuration in your bulldozer config file.
@@ -461,6 +474,7 @@ The app requires these permissions:
 | Repository metadata | Read-only | Basic repository data |
 | Pull requests | Read & write | Merge and close pull requests |
 | Commit status | Read-only | Evaluate pull request status |
+| Merge queues | Read & write | Add pull requests to [merge queues](#does-bulldozer-work-with-merge-queues) |
 
 The app should be subscribed to these events:
 
