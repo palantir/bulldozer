@@ -16,6 +16,7 @@ package pull
 
 import (
 	"context"
+	"time"
 )
 
 // Context is the context for a pull request. It defines methods to get
@@ -87,11 +88,34 @@ type Context interface {
 
 	// AutoMerge returns true if the PR is configured to be automatically merged.
 	AutoMerge(ctx context.Context) bool
+
+	// MergeQueue returns the state of the pull request in the merge queue of
+	// its target branch. It always returns the most up-to-date state possible.
+	MergeQueue(ctx context.Context) (*MergeQueueState, error)
 }
 
 type MergeState struct {
 	Closed    bool
 	Mergeable *bool
+}
+
+type MergeQueueState struct {
+	// PullRequestID is the GraphQL node ID of the pull request.
+	PullRequestID string
+
+	// Enabled is true if the target branch requires a merge queue.
+	Enabled bool
+
+	// Queued is true if the pull request is in the merge queue.
+	Queued bool
+
+	// LastAddedAt is when the pull request was last added to the queue, or
+	// zero if it never was.
+	LastAddedAt time.Time
+
+	// HeadCommittedAt is when the head commit of the pull request was
+	// committed, or zero if it is unknown.
+	HeadCommittedAt time.Time
 }
 
 type Commit struct {

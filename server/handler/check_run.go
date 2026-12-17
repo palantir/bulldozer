@@ -62,6 +62,11 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 		return errors.Wrap(err, "failed to instantiate github client")
 	}
 
+	v4client, err := h.ClientCreator.NewInstallationV4Client(installationID)
+	if err != nil {
+		return errors.Wrap(err, "failed to instantiate github v4 client")
+	}
+
 	prs := event.GetCheckRun().PullRequests
 	if len(prs) == 0 {
 		logger.Debug().Msg("No pull requests associated with the check run, searching by SHA")
@@ -87,7 +92,7 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 		if err != nil {
 			return errors.Wrapf(err, "failed to fetch PR number %d for CheckRun", pr.GetNumber())
 		}
-		pullCtx := pull.NewGithubContext(client, fullPR)
+		pullCtx := pull.NewGithubContext(client, v4client, fullPR)
 
 		config, err := h.FetchConfigForPR(ctx, client, fullPR)
 		if err != nil {
@@ -98,7 +103,7 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 			logger.Debug().Msgf("Skipping updates to pull request due to server configuration override")
 		} else {
 			base, _ := pullCtx.Branches()
-			didUpdatePR, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, installationID, config, fullPR, base)
+			didUpdatePR, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, config, fullPR, base)
 			if err != nil {
 				logger.Error().Err(errors.WithStack(err)).Msg("Error updating pull request")
 			}
@@ -106,7 +111,7 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 				continue
 			}
 		}
-		if err := h.ProcessPullRequest(ctx, pullCtx, client, installationID, config, fullPR); err != nil {
+		if err := h.ProcessPullRequest(ctx, pullCtx, client, v4client, config, fullPR); err != nil {
 			logger.Error().Err(errors.WithStack(err)).Msg("Error processing pull request")
 		}
 	}

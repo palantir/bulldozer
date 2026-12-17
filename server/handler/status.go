@@ -59,6 +59,11 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 		return errors.Wrap(err, "failed to instantiate github client")
 	}
 
+	v4client, err := h.ClientCreator.NewInstallationV4Client(installationID)
+	if err != nil {
+		return errors.Wrap(err, "failed to instantiate github v4 client")
+	}
+
 	prs, err := pull.GetAllPossibleOpenPullRequestsForSHA(ctx, client.PullRequests, owner, repoName, event.GetSHA())
 	if err != nil {
 		return errors.Wrap(err, "failed to determine open pull requests matching the status context change")
@@ -70,7 +75,7 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 	}
 
 	for _, pr := range prs {
-		pullCtx := pull.NewGithubContext(client, pr)
+		pullCtx := pull.NewGithubContext(client, v4client, pr)
 		logger := logger.With().Int(githubapp.LogKeyPRNum, pr.GetNumber()).Logger()
 		config, err := h.FetchConfigForPR(ctx, client, pr)
 		if err != nil {
@@ -81,7 +86,7 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 			logger.Debug().Msgf("Skipping updates to pull request due to server configuration override")
 		} else {
 			base, _ := pullCtx.Branches()
-			didUpdatePR, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, installationID, config, pr, base)
+			didUpdatePR, err := h.UpdatePullRequest(logger.WithContext(ctx), pullCtx, client, config, pr, base)
 			if err != nil {
 				logger.Error().Err(errors.WithStack(err)).Msg("Error updating pull request")
 			}
@@ -89,7 +94,7 @@ func (h *Status) Handle(ctx context.Context, eventType, deliveryID string, paylo
 				continue
 			}
 		}
-		if err := h.ProcessPullRequest(logger.WithContext(ctx), pullCtx, client, installationID, config, pr); err != nil {
+		if err := h.ProcessPullRequest(logger.WithContext(ctx), pullCtx, client, v4client, config, pr); err != nil {
 			logger.Error().Err(errors.WithStack(err)).Msg("Error processing pull request")
 		}
 	}

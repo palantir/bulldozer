@@ -30,12 +30,7 @@ import (
 
 type staticClientCreator struct {
 	githubapp.ClientCreator
-	client        *github.Client
-	v4client      *githubv4.Client
-	tokenClient   *github.Client
-	tokenV4client *githubv4.Client
-
-	v4clients int
+	client *github.Client
 }
 
 func (cc *staticClientCreator) NewInstallationClient(installationID int64) (*github.Client, error) {
@@ -43,17 +38,7 @@ func (cc *staticClientCreator) NewInstallationClient(installationID int64) (*git
 }
 
 func (cc *staticClientCreator) NewInstallationV4Client(installationID int64) (*githubv4.Client, error) {
-	cc.v4clients++
-	return cc.v4client, nil
-}
-
-func (cc *staticClientCreator) NewTokenClient(token string) (*github.Client, error) {
-	return cc.tokenClient, nil
-}
-
-func (cc *staticClientCreator) NewTokenV4Client(token string) (*githubv4.Client, error) {
-	cc.v4clients++
-	return cc.tokenV4client, nil
+	return nil, nil
 }
 
 func TestIssueCommentOnlyLoadsPullRequests(t *testing.T) {

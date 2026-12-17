@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/palantir/bulldozer/pull"
@@ -39,59 +40,50 @@ const (
 	testHeadSHA       = "8dd53b0e5c0d0a1b6b3c9e2f4a7d8c1e0f9b2a3c"
 )
 
-// fakeGraphQL answers the merge queue query and the enqueue mutation and
-// records the variables of the requests it receives.
-type fakeGraphQL struct {
-	Enabled      bool
-	Queued       bool
-	RemovedAt    string // when the pull request was last removed from the queue
-	CommittedAt  string // when the head commit was committed, empty if unknown
-	QueryError   bool
-	EnqueueError bool
+var (
+	testCommittedAt = time.Date(2026, 11, 5, 12, 41, 9, 0, time.UTC)
+	beforeCommit    = testCommittedAt.Add(-time.Hour)
+	afterCommit     = testCommittedAt.Add(time.Hour)
+)
 
-	Queries   []map[string]any
-	Mutations []map[string]any
+// mutationRecorder records the merge queue mutations it receives. The merge
+// queue state is read from pull.Context, so no queries reach it.
+type mutationRecorder struct {
+	Fail bool
+
+	Mutations []string
+	Inputs    []map[string]any
 }
 
-func (f *fakeGraphQL) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Query     string         `json:"query"`
-		Variables map[string]any `json:"variables"`
+func (r *mutationRecorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	var body struct {
+		Query     string
+		Variables struct {
+			Input map[string]any
+		}
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if strings.HasPrefix(req.Query, "mutation") {
-		f.Mutations = append(f.Mutations, req.Variables)
-		if f.EnqueueError {
-			_, _ = w.Write([]byte(`{"data": {"enqueuePullRequest": null}, "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"data": {"enqueuePullRequest": {"clientMutationId": null}}}`))
-		return
+	name := "enqueuePullRequest"
+	if strings.Contains(body.Query, "dequeuePullRequest") {
+		name = "dequeuePullRequest"
 	}
+	r.Mutations = append(r.Mutations, name)
+	r.Inputs = append(r.Inputs, body.Variables.Input)
 
-	f.Queries = append(f.Queries, req.Variables)
-	if f.QueryError {
-		_, _ = w.Write([]byte(`{"data": null, "errors": [{"message": "Field 'isMergeQueueEnabled' doesn't exist on type 'PullRequest'"}]}`))
+	w.Header().Set("Content-Type", "application/json")
+	if r.Fail {
+		_, _ = w.Write([]byte(`{"data": null, "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]}`))
 		return
 	}
-	removals, head := `[]`, `null`
-	if f.RemovedAt != "" {
-		removals = fmt.Sprintf(`[{"createdAt": %q}]`, f.RemovedAt)
-	}
-	if f.CommittedAt != "" {
-		head = fmt.Sprintf(`{"committedDate": %q}`, f.CommittedAt)
-	}
-	_, _ = fmt.Fprintf(w, `{"data": {"repository": {"pullRequest": {"id": %q, "isMergeQueueEnabled": %t, "isInMergeQueue": %t, "timelineItems": {"nodes": %s}}, "head": %s}}}`,
-		testPullRequestID, f.Enabled, f.Queued, removals, head)
+	_, _ = fmt.Fprintf(w, `{"data": {%q: {"clientMutationId": null}}}`, name)
 }
 
-func newTestV4Client(t *testing.T, handler http.Handler) *githubv4.Client {
-	srv := httptest.NewServer(handler)
+func (r *mutationRecorder) client(t *testing.T) *githubv4.Client {
+	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 	return githubv4.NewEnterpriseClient(srv.URL, srv.Client())
 }
@@ -111,11 +103,12 @@ func TestMergeQueueMerger(t *testing.T) {
 	tests := map[string]struct {
 		Method     MergeMethod
 		MergeError error
-		GraphQL    fakeGraphQL
+		State      pull.MergeQueueState
+		StateError error
+		Fail       bool
 
-		ExpectedError     error
-		ExpectedQueries   int
-		ExpectedMutations int
+		ExpectedError   error
+		ExpectedEnqueue bool
 	}{
 		"mergedDirectly": {
 			Method: SquashAndMerge,
@@ -126,84 +119,76 @@ func TestMergeQueueMerger(t *testing.T) {
 			ExpectedError: errReviewRequired,
 		},
 		"enqueued": {
-			Method:            SquashAndMerge,
-			MergeError:        errMergeQueueRequired,
-			GraphQL:           fakeGraphQL{Enabled: true},
-			ExpectedError:     ErrQueued,
-			ExpectedQueries:   1,
-			ExpectedMutations: 1,
+			Method:          SquashAndMerge,
+			MergeError:      errMergeQueueRequired,
+			State:           pull.MergeQueueState{Enabled: true, HeadCommittedAt: testCommittedAt},
+			ExpectedError:   ErrQueued,
+			ExpectedEnqueue: true,
 		},
 		"alreadyQueued": {
-			Method:          SquashAndMerge,
-			MergeError:      errMergeQueueRequired,
-			GraphQL:         fakeGraphQL{Enabled: true, Queued: true},
-			ExpectedError:   ErrQueued,
-			ExpectedQueries: 1,
+			Method:        SquashAndMerge,
+			MergeError:    errMergeQueueRequired,
+			State:         pull.MergeQueueState{Enabled: true, Queued: true, LastAddedAt: afterCommit, HeadCommittedAt: testCommittedAt},
+			ExpectedError: ErrQueued,
 		},
 		"removedAtHead": {
-			Method:          SquashAndMerge,
-			MergeError:      errMergeQueueRequired,
-			GraphQL:         fakeGraphQL{Enabled: true, RemovedAt: "2026-11-05T13:05:14Z", CommittedAt: "2026-11-05T12:41:09Z"},
-			ExpectedError:   errMergeQueueRequired,
-			ExpectedQueries: 1,
+			Method:        SquashAndMerge,
+			MergeError:    errMergeQueueRequired,
+			State:         pull.MergeQueueState{Enabled: true, LastAddedAt: afterCommit, HeadCommittedAt: testCommittedAt},
+			ExpectedError: errMergeQueueRequired,
 		},
 		"removedHeadUnknown": {
-			Method:          SquashAndMerge,
-			MergeError:      errMergeQueueRequired,
-			GraphQL:         fakeGraphQL{Enabled: true, RemovedAt: "2026-11-05T13:05:14Z"},
-			ExpectedError:   errMergeQueueRequired,
-			ExpectedQueries: 1,
+			Method:        SquashAndMerge,
+			MergeError:    errMergeQueueRequired,
+			State:         pull.MergeQueueState{Enabled: true, LastAddedAt: afterCommit},
+			ExpectedError: errMergeQueueRequired,
 		},
 		"newCommitSinceRemoval": {
-			Method:            SquashAndMerge,
-			MergeError:        errMergeQueueRequired,
-			GraphQL:           fakeGraphQL{Enabled: true, RemovedAt: "2026-11-05T13:05:14Z", CommittedAt: "2026-11-05T13:31:52Z"},
-			ExpectedError:     ErrQueued,
-			ExpectedQueries:   1,
-			ExpectedMutations: 1,
+			Method:          SquashAndMerge,
+			MergeError:      errMergeQueueRequired,
+			State:           pull.MergeQueueState{Enabled: true, LastAddedAt: beforeCommit, HeadCommittedAt: testCommittedAt},
+			ExpectedError:   ErrQueued,
+			ExpectedEnqueue: true,
 		},
 		"queueNotEnabled": {
-			Method:          SquashAndMerge,
-			MergeError:      errMergeQueueRequired,
-			ExpectedError:   errMergeQueueRequired,
-			ExpectedQueries: 1,
+			Method:        SquashAndMerge,
+			MergeError:    errMergeQueueRequired,
+			ExpectedError: errMergeQueueRequired,
 		},
-		"queryFails": {
-			Method:          SquashAndMerge,
-			MergeError:      errMergeQueueRequired,
-			GraphQL:         fakeGraphQL{QueryError: true},
-			ExpectedError:   errMergeQueueRequired,
-			ExpectedQueries: 1,
+		"stateFails": {
+			Method:        SquashAndMerge,
+			MergeError:    errMergeQueueRequired,
+			StateError:    errors.New("failed to get merge queue state"),
+			ExpectedError: errMergeQueueRequired,
 		},
 		"enqueueFails": {
-			Method:            SquashAndMerge,
-			MergeError:        errMergeQueueRequired,
-			GraphQL:           fakeGraphQL{Enabled: true, EnqueueError: true},
-			ExpectedError:     errMergeQueueRequired,
-			ExpectedQueries:   1,
-			ExpectedMutations: 1,
+			Method:          SquashAndMerge,
+			MergeError:      errMergeQueueRequired,
+			State:           pull.MergeQueueState{Enabled: true, HeadCommittedAt: testCommittedAt},
+			Fail:            true,
+			ExpectedError:   errMergeQueueRequired,
+			ExpectedEnqueue: true,
 		},
 		"fastForwardOnly": {
 			Method:        FastForwardOnly,
 			MergeError:    errMergeQueueRequired,
-			GraphQL:       fakeGraphQL{Enabled: true},
+			State:         pull.MergeQueueState{Enabled: true},
 			ExpectedError: errMergeQueueRequired,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			graphql := test.GraphQL
-			v4client := newTestV4Client(t, &graphql)
-
+			recorder := &mutationRecorder{Fail: test.Fail}
 			normal := &MockMerger{MergeError: test.MergeError}
-			merger := NewMergeQueueMerger(normal, v4client)
+			merger := NewMergeQueueMerger(normal, recorder.client(t))
 
+			state := test.State
+			state.PullRequestID = testPullRequestID
 			pullCtx := &pulltest.MockPullContext{
-				OwnerValue:   "testorg",
-				RepoValue:    "testrepo",
-				NumberValue:  1,
-				HeadSHAValue: testHeadSHA,
+				HeadSHAValue:       testHeadSHA,
+				MergeQueueValue:    &state,
+				MergeQueueErrValue: test.StateError,
 			}
 
 			sha, err := merger.Merge(context.Background(), pullCtx, test.Method, CommitMessage{})
@@ -213,26 +198,85 @@ func TestMergeQueueMerger(t *testing.T) {
 			} else {
 				assert.Equal(t, test.ExpectedError, err)
 			}
-
 			assert.Equal(t, 1, normal.MergeCount, "the wrapped merger must always try to merge first")
-			require.Len(t, graphql.Queries, test.ExpectedQueries, "unexpected number of merge queue queries")
-			for _, vars := range graphql.Queries {
-				assert.Equal(t, map[string]any{
-					"owner":  "testorg",
-					"name":   "testrepo",
-					"number": float64(1),
-					"head":   testHeadSHA,
-				}, vars, "the merge queue query must ask about the evaluated pull request")
-			}
-			require.Len(t, graphql.Mutations, test.ExpectedMutations, "unexpected number of enqueue mutations")
 
-			if test.ExpectedMutations > 0 {
-				input, ok := graphql.Mutations[0]["input"].(map[string]any)
-				require.True(t, ok, "enqueue mutation has no input")
-				assert.Equal(t, testPullRequestID, input["pullRequestId"])
-				assert.Equal(t, testHeadSHA, input["expectedHeadOid"],
-					"the queue entry must name the commit that was evaluated")
+			if !test.ExpectedEnqueue {
+				assert.Empty(t, recorder.Mutations, "pull request must not be added to the queue")
+				return
 			}
+			require.Equal(t, []string{"enqueuePullRequest"}, recorder.Mutations)
+			assert.Equal(t, testPullRequestID, recorder.Inputs[0]["pullRequestId"])
+			assert.Equal(t, testHeadSHA, recorder.Inputs[0]["expectedHeadOid"], "the queue entry must name the commit that was evaluated")
+		})
+	}
+}
+
+func TestDequeueOutdatedPR(t *testing.T) {
+	triggered := MergeConfig{Trigger: Signals{Labels: []string{"merge when ready"}}}
+
+	tests := map[string]struct {
+		Labels     []string
+		State      pull.MergeQueueState
+		StateError error
+		Fail       bool
+
+		ExpectedError   bool
+		ExpectedDequeue bool
+	}{
+		"notQueued": {
+			Labels: []string{"merge when ready"},
+			State:  pull.MergeQueueState{Enabled: true, LastAddedAt: beforeCommit, HeadCommittedAt: testCommittedAt},
+		},
+		"queuedAtHead": {
+			Labels: []string{"merge when ready"},
+			State:  pull.MergeQueueState{Enabled: true, Queued: true, LastAddedAt: afterCommit, HeadCommittedAt: testCommittedAt},
+		},
+		"queuedAtOlderHead": {
+			Labels:          []string{"merge when ready"},
+			State:           pull.MergeQueueState{Enabled: true, Queued: true, LastAddedAt: beforeCommit, HeadCommittedAt: testCommittedAt},
+			ExpectedDequeue: true,
+		},
+		"notTriggered": {
+			State: pull.MergeQueueState{Enabled: true, Queued: true, LastAddedAt: beforeCommit, HeadCommittedAt: testCommittedAt},
+		},
+		"stateFails": {
+			Labels:     []string{"merge when ready"},
+			StateError: errors.New("failed to get merge queue state"),
+		},
+		"dequeueFails": {
+			Labels:          []string{"merge when ready"},
+			State:           pull.MergeQueueState{Enabled: true, Queued: true, LastAddedAt: beforeCommit, HeadCommittedAt: testCommittedAt},
+			Fail:            true,
+			ExpectedError:   true,
+			ExpectedDequeue: true,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			recorder := &mutationRecorder{Fail: test.Fail}
+
+			state := test.State
+			state.PullRequestID = testPullRequestID
+			pullCtx := &pulltest.MockPullContext{
+				LabelValue:         test.Labels,
+				MergeQueueValue:    &state,
+				MergeQueueErrValue: test.StateError,
+			}
+
+			err := DequeueOutdatedPR(context.Background(), pullCtx, recorder.client(t), triggered)
+			if test.ExpectedError {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+
+			if !test.ExpectedDequeue {
+				assert.Empty(t, recorder.Mutations, "pull request must stay in the queue")
+				return
+			}
+			require.Equal(t, []string{"dequeuePullRequest"}, recorder.Mutations)
+			assert.Equal(t, testPullRequestID, recorder.Inputs[0]["id"])
 		})
 	}
 }
@@ -258,48 +302,4 @@ func TestIsMergeQueueRequiredError(t *testing.T) {
 		StatusCode: http.StatusConflict,
 		Body:       io.NopCloser(strings.NewReader(`{"message": "Changes must be made through the merge queue"}`)),
 	})))
-}
-
-func TestGetMergeQueueState(t *testing.T) {
-	tests := map[string]struct {
-		GraphQL  fakeGraphQL
-		Expected mergeQueueState
-	}{
-		"neverQueued": {
-			GraphQL:  fakeGraphQL{Enabled: true, CommittedAt: "2026-11-05T12:41:09Z"},
-			Expected: mergeQueueState{ID: testPullRequestID, Enabled: true},
-		},
-		"queued": {
-			GraphQL:  fakeGraphQL{Enabled: true, Queued: true, CommittedAt: "2026-11-05T12:41:09Z"},
-			Expected: mergeQueueState{ID: testPullRequestID, Enabled: true, Queued: true},
-		},
-		"removedAfterHeadCommit": {
-			GraphQL:  fakeGraphQL{Enabled: true, RemovedAt: "2026-11-05T13:05:14Z", CommittedAt: "2026-11-05T12:41:09Z"},
-			Expected: mergeQueueState{ID: testPullRequestID, Enabled: true, RemovedSinceHeadCommit: true},
-		},
-		"removedBeforeHeadCommit": {
-			GraphQL:  fakeGraphQL{Enabled: true, RemovedAt: "2026-11-05T13:05:14Z", CommittedAt: "2026-11-05T13:31:52Z"},
-			Expected: mergeQueueState{ID: testPullRequestID, Enabled: true},
-		},
-		"removedHeadUnknown": {
-			GraphQL:  fakeGraphQL{Enabled: true, RemovedAt: "2026-11-05T13:05:14Z"},
-			Expected: mergeQueueState{ID: testPullRequestID, Enabled: true, RemovedSinceHeadCommit: true},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			graphql := test.GraphQL
-			pullCtx := &pulltest.MockPullContext{OwnerValue: "testorg", RepoValue: "testrepo", NumberValue: 1, HeadSHAValue: testHeadSHA}
-
-			state, err := getMergeQueueState(context.Background(), newTestV4Client(t, &graphql), pullCtx)
-			require.NoError(t, err)
-			assert.Equal(t, test.Expected, *state)
-		})
-	}
-
-	t.Run("noClient", func(t *testing.T) {
-		_, err := getMergeQueueState(context.Background(), nil, &pulltest.MockPullContext{})
-		assert.Error(t, err)
-	})
 }
