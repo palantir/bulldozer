@@ -237,6 +237,9 @@ func MergePR(ctx context.Context, pullCtx pull.Context, merger Merger, mergeConf
 	var attempts int
 	var merged, retry bool
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		merged, retry = attemptMerge(ctx, pullCtx, merger, mergeMethod, commitMsg)
 		if merged || !retry {
 			break
@@ -247,7 +250,11 @@ func MergePR(ctx context.Context, pullCtx pull.Context, merger Merger, mergeConf
 			logger.Error().Msgf("Failed to merge pull request after %d attempts", attempts)
 			return
 		}
-		time.Sleep(4 * time.Second)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(4 * time.Second):
+		}
 	}
 
 	_, head := pullCtx.Branches()
