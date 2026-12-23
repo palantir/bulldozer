@@ -472,6 +472,7 @@ The app should be subscribed to these events:
 * Issue comment
 * Pull request review
 * Pull request review comment
+* Pull request review thread
 
 ### Operations
 
