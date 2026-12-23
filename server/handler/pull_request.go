@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 
 	"github.com/google/go-github/v93/github"
+	"github.com/palantir/bulldozer/bulldozer"
 	"github.com/palantir/bulldozer/pull"
 	"github.com/palantir/go-githubapp/githubapp"
 	"github.com/pkg/errors"
@@ -47,8 +48,14 @@ func (h *PullRequest) Handle(ctx context.Context, eventType, deliveryID string, 
 
 	logger.Debug().Msgf("Received pull_request %s event", event.GetAction())
 
-	if event.GetAction() == "closed" {
+	switch event.GetAction() {
+	case "closed":
 		logger.Debug().Msg("Doing nothing since pull request is closed")
+		return nil
+	case "enqueued", "dequeued":
+		// The merge queue already handles the pull request, or removed it on
+		// purpose, so re-evaluating it would only cost API requests
+		logger.Debug().Msgf("Doing nothing since pull request was %s", event.GetAction())
 		return nil
 	}
 
@@ -57,15 +64,26 @@ func (h *PullRequest) Handle(ctx context.Context, eventType, deliveryID string, 
 		return errors.Wrap(err, "failed to instantiate github client")
 	}
 
+	v4client, err := h.ClientCreator.NewInstallationV4Client(installationID)
+	if err != nil {
+		return errors.Wrap(err, "failed to instantiate github v4 client")
+	}
+
 	pr, _, err := client.PullRequests.Get(ctx, owner, repoName, number)
 	if err != nil {
 		return errors.Wrapf(err, "failed to get pull request %s/%s#%d", owner, repoName, number)
 	}
-	pullCtx := pull.NewGithubContext(client, pr)
+	pullCtx := pull.NewGithubContext(client, v4client, pr)
 
 	config, err := h.FetchConfigForPR(ctx, client, pr)
 	if err != nil {
 		return err
+	}
+
+	if event.GetAction() == "synchronize" && config != nil {
+		if err := bulldozer.DequeueOutdatedPR(ctx, pullCtx, v4client, config.Merge); err != nil {
+			logger.Error().Err(errors.WithStack(err)).Msg("Error removing pull request from the merge queue")
+		}
 	}
 
 	if event.GetAction() == "labeled" || event.GetAction() == "opened" {
@@ -84,7 +102,7 @@ func (h *PullRequest) Handle(ctx context.Context, eventType, deliveryID string, 
 		}
 	}
 
-	if err := h.ProcessPullRequest(ctx, pullCtx, client, config, pr); err != nil {
+	if err := h.ProcessPullRequest(ctx, pullCtx, client, v4client, config, pr); err != nil {
 		logger.Error().Err(errors.WithStack(err)).Msg("Error processing pull request")
 	}
 

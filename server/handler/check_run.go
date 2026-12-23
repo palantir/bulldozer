@@ -63,6 +63,11 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 		return errors.Wrap(err, "failed to instantiate github client")
 	}
 
+	v4client, err := h.ClientCreator.NewInstallationV4Client(installationID)
+	if err != nil {
+		return errors.Wrap(err, "failed to instantiate github v4 client")
+	}
+
 	// An app usually gets one check suite for each commit, even if the commit is on more than one branch.
 	// pull_requests has only the open pull requests from head_branch, so examine the other branches with
 	// the same head. For a check suite from a fork, head_branch is null and pull_requests is empty.
@@ -96,7 +101,7 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 		if err != nil {
 			return errors.Wrapf(err, "failed to fetch PR number %d for CheckRun", pr.GetNumber())
 		}
-		pullCtx := pull.NewGithubContext(client, fullPR)
+		pullCtx := pull.NewGithubContext(client, v4client, fullPR)
 
 		config, err := h.FetchConfigForPR(ctx, client, fullPR)
 		if err != nil {
@@ -115,7 +120,7 @@ func (h *CheckRun) Handle(ctx context.Context, eventType, deliveryID string, pay
 				continue
 			}
 		}
-		if err := h.ProcessPullRequest(ctx, pullCtx, client, config, fullPR); err != nil {
+		if err := h.ProcessPullRequest(ctx, pullCtx, client, v4client, config, fullPR); err != nil {
 			logger.Error().Err(errors.WithStack(err)).Msg("Error processing pull request")
 		}
 	}

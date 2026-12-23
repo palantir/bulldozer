@@ -21,12 +21,14 @@ import (
 
 	"github.com/google/go-github/v93/github"
 	"github.com/pkg/errors"
+	"github.com/shurcooL/githubv4"
 )
 
 // GithubContext is a Context implementation that gets information from GitHub.
 // A new instance must be created for each request.
 type GithubContext struct {
-	client *github.Client
+	client   *github.Client
+	v4client *githubv4.Client
 
 	owner  string
 	repo   string
@@ -40,9 +42,10 @@ type GithubContext struct {
 	successStatuses  []string
 }
 
-func NewGithubContext(client *github.Client, pr *github.PullRequest) Context {
+func NewGithubContext(client *github.Client, v4client *githubv4.Client, pr *github.PullRequest) Context {
 	return &GithubContext{
-		client: client,
+		client:   client,
+		v4client: v4client,
 
 		pr:     pr,
 		owner:  pr.GetBase().GetRepo().GetOwner().GetLogin(),
@@ -300,6 +303,56 @@ func (ghc *GithubContext) AutoMerge(ctx context.Context) bool {
 	autoMerge := ghc.pr.GetAutoMerge()
 
 	return autoMerge != nil
+}
+
+// MergeQueue uses the GraphQL API, because only it reports merge queues.
+func (ghc *GithubContext) MergeQueue(ctx context.Context) (*MergeQueueState, error) {
+	if ghc.v4client == nil {
+		return nil, errors.New("no GitHub v4 client")
+	}
+
+	var q struct {
+		Repository struct {
+			PullRequest struct {
+				ID                  string
+				IsMergeQueueEnabled bool
+				IsInMergeQueue      bool
+				TimelineItems       struct {
+					Nodes []struct {
+						AddedToMergeQueueEvent struct {
+							CreatedAt githubv4.DateTime
+						} `graphql:"... on AddedToMergeQueueEvent"`
+					}
+				} `graphql:"timelineItems(last: 1, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT])"`
+			} `graphql:"pullRequest(number: $number)"`
+			Head struct {
+				Commit struct {
+					CommittedDate githubv4.DateTime
+				} `graphql:"... on Commit"`
+			} `graphql:"head: object(oid: $head)"`
+		} `graphql:"repository(owner: $owner, name: $name)"`
+	}
+	vars := map[string]any{
+		"owner":  githubv4.String(ghc.owner),
+		"name":   githubv4.String(ghc.repo),
+		"number": githubv4.Int(ghc.number),
+		"head":   githubv4.GitObjectID(ghc.HeadSHA()),
+	}
+	if err := ghc.v4client.Query(ctx, &q, vars); err != nil {
+		return nil, errors.Wrap(err, "failed to get merge queue state")
+	}
+
+	pr := q.Repository.PullRequest
+	state := &MergeQueueState{
+		PullRequestID:   pr.ID,
+		Enabled:         pr.IsMergeQueueEnabled,
+		Queued:          pr.IsInMergeQueue,
+		HeadCommittedAt: q.Repository.Head.Commit.CommittedDate.Time,
+	}
+	if nodes := pr.TimelineItems.Nodes; len(nodes) > 0 {
+		state.LastAddedAt = nodes[0].AddedToMergeQueueEvent.CreatedAt.Time
+	}
+	return state, nil
 }
 
 // type assertion
