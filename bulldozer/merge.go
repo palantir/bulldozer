@@ -380,8 +380,10 @@ func calculateCommitMessage(ctx context.Context, pullCtx pull.Context, option Sq
 			} else {
 				commitMessage = emptyMessage
 			}
+		} else if body := pullCtx.Body(); body != "" {
+			commitMessage = body
 		} else {
-			commitMessage = pullCtx.Body()
+			commitMessage = emptyMessage
 		}
 	case EmptyBody:
 		commitMessage = emptyMessage
