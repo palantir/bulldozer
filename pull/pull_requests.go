@@ -246,22 +246,39 @@ func (pages *OpenPullRequestPages) read(ctx context.Context, key openPageKey) (o
 		return fetch(ctx)
 	}
 	flightKey := fmt.Sprintf("%p:%q:%q:%#v", key.client, key.owner, key.repo, key.opts)
-	value, err, shared := pages.group.Do(flightKey, func() (any, error) {
+	type fetchPanic struct{ value any }
+	result := pages.group.DoChan(flightKey, func() (value any, err error) {
+		// DoChan runs the fetch on a separate goroutine. Propagate panics to
+		// the waiting handlers so their recovery middleware still runs.
+		defer func() {
+			if v := recover(); v != nil {
+				value = fetchPanic{v}
+			}
+		}()
+
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		stop := context.AfterFunc(pages.shutdown, cancel)
 		defer stop()
 		return fetch(readCtx)
 	})
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return openPRPage{}, ctxErr
+	select {
+	case <-ctx.Done():
+		return openPRPage{}, ctx.Err()
+	case res := <-result:
+		if p, ok := res.Val.(fetchPanic); ok {
+			panic(p.value)
+		}
+		if err := ctx.Err(); err != nil {
+			return openPRPage{}, err
+		}
+		if res.Err != nil {
+			return openPRPage{}, res.Err
+		}
+		page := res.Val.(openPRPage)
+		page.shared = res.Shared
+		return page, nil
 	}
-	if err != nil {
-		return openPRPage{}, err
-	}
-	page := value.(openPRPage)
-	page.shared = shared
-	return page, nil
 }
 
 func (pages *OpenPullRequestPages) Close() {

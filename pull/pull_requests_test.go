@@ -205,6 +205,12 @@ func TestOpenPageSharingCancellation(t *testing.T) {
 		synctest.Wait()
 		cancelLeader()
 		cancelWaiter()
+		synctest.Wait()
+		// Both canceled handlers should finish while the shared request
+		// is still blocked on behalf of the healthy handler.
+		assert.Len(t, leader, 1)
+		assert.Len(t, waiter, 1)
+		assert.Empty(t, healthy)
 		close(release)
 		require.NoError(t, (<-healthy).err)
 		require.ErrorIs(t, (<-leader).err, context.Canceled)
