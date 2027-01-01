@@ -23,6 +23,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/palantir/bulldozer/pull"
@@ -204,6 +206,21 @@ func TestDetermineMergeMethodCommitsError(t *testing.T) {
 	method, err := DetermineMergeMethod(context.Background(), pullCtx, mergeConfig)
 	assert.Error(t, err)
 	assert.Empty(t, method, "no merge method should be selected when commits cannot be listed")
+}
+
+func TestMergePRStopsPollingAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		merger := &MockMerger{MergeError: errors.New("temporary failure")}
+		pullCtx := &pulltest.MockPullContext{MergeStateValue: &pull.MergeState{Mergeable: new(true)}}
+
+		start := time.Now()
+		MergePR(ctx, pullCtx, merger, MergeConfig{Method: MergeCommit})
+
+		assert.Equal(t, time.Second, time.Since(start))
+		assert.Equal(t, 1, merger.MergeCount)
+	})
 }
 
 func TestBaseBranchChangedRetry(t *testing.T) {
