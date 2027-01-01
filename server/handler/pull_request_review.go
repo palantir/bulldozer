@@ -29,10 +29,13 @@ type PullRequestReview struct {
 }
 
 func (h *PullRequestReview) Handles() []string {
-	return []string{"pull_request_review"}
+	return []string{"pull_request_review", "pull_request_review_thread"}
 }
 
 func (h *PullRequestReview) Handle(ctx context.Context, eventType, deliveryID string, payload []byte) error {
+	// Both webhooks carry the same action, installation, repository and pull
+	// request fields. The review and thread details are not needed because
+	// we reload the current PR before evaluating it.
 	var event github.PullRequestReviewEvent
 	if err := json.Unmarshal(payload, &event); err != nil {
 		return errors.Wrap(err, "failed to parse pull request review event payload")
@@ -45,7 +48,7 @@ func (h *PullRequestReview) Handle(ctx context.Context, eventType, deliveryID st
 	installationID := githubapp.GetInstallationIDFromEvent(&event)
 	ctx, logger := githubapp.PreparePRContext(ctx, installationID, repo, number)
 
-	logger.Debug().Msgf("Received pull_request_review %s event", event.GetAction())
+	logger.Debug().Msgf("Received %s %s event", eventType, event.GetAction())
 
 	client, err := h.ClientCreator.NewInstallationClient(installationID)
 	if err != nil {
